@@ -90,6 +90,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_repair_human NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_stage_human NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_allocator NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_node NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0001_initial.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/fixtures.sql
@@ -134,6 +135,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0033_github_stage_handoff.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0034_github_repair_handoff.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0035_browser_identity.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0036_browser_reservations.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0036_browser_reservations.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0035_browser_identity.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0034_github_repair_handoff.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0033_github_stage_handoff.down.sql
@@ -214,6 +217,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0033_github_stage_handoff.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0034_github_repair_handoff.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0035_browser_identity.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0036_browser_reservations.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
@@ -250,6 +254,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_operator LOGIN PASSWORD 'ci-browser-operator-only'"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_node LOGIN PASSWORD 'ci-browser-node-only'"
           export BROWSEAI_TEST_BROWSER_OPERATOR_DSN="postgres://browseai_browser_operator:ci-browser-operator-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_allocator LOGIN PASSWORD 'ci-browser-allocator-only'"
+          export BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN="postgres://browseai_browser_allocator:ci-browser-allocator-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_BROWSER_NODE_DSN="postgres://browseai_browser_node:ci-browser-node-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           cd services/controller
           go test -mod=readonly -race -coverprofile=coverage.out -count=1 -v ./...

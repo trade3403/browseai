@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestBrowserReservationCapacity(t *testing.T) {
+	if os.Getenv("BROWSEAI_TEST_OWNER_DSN") == "" {
+		t.Skip("requires PostgreSQL integration fixture")
+	}
+	open := func(key string) *sql.DB {
+		t.Helper()
+		if os.Getenv(key) == "" {
+			t.Fatal("missing integration role", key)
+		}
+		db, err := sql.Open("postgres", os.Getenv(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	owner := open("BROWSEAI_TEST_OWNER_DSN")
+	allocator := open("BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+	node := id(8200)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := owner.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO browseai.browser_nodes(id,generation,credential_digest,capacity,occupied,received_at) VALUES($1,1,decode(repeat('ab',32),'hex'),2,1,clock_timestamp())", node)
+	for i := 0; i < 8; i++ {
+		tenant, user := id(8210+i), id(8220+i)
+		exec("INSERT INTO browseai.tenants(id,name) VALUES($1,'browser fixture')", tenant)
+		exec("INSERT INTO browseai.users(id,login,password_hash) VALUES($1,$2,'fixture')", user, fmt.Sprintf("browser-capacity-%d@example.invalid", i))
+		exec("INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES($1,$2,'user')", tenant, user)
+	}
+	reserve := func(i int, tenant, user string) (bool, error) {
+		var ok bool
+		err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_browser_slot($1,$2,$3,$4,1)", id(8230+i), tenant, user, node).Scan(&ok)
+		return ok, err
+	}
+	if ok, err := reserve(0, id(8210), id(8220)); err != nil || ok {
+		t.Fatal("draining node admitted reservation", ok, err)
+	}
+	var ok bool
+	if err := allocator.QueryRowContext(ctx, "SELECT browseai.set_browser_node_drain($1,1,false)", node).Scan(&ok); err != nil || !ok {
+		t.Fatal("node admission failed", ok, err)
+	}
+	if ok, err := reserve(0, id(8210), id(8221)); err != nil || ok {
+		t.Fatal("cross-tenant membership admitted", ok, err)
+	}
+	type result struct {
+		ok  bool
+		err error
+	}
+	results := make(chan result, 8)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ok, err := reserve(i, id(8210+i), id(8220+i))
+			results <- result{ok, err}
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	wins := 0
+	for r := range results {
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.ok {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatal("node overbooked or unused", wins)
+	}
+	var count int
+	if err := allocator.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_reservations").Scan(&count); err == nil {
+		t.Fatal("allocator can read reservation table")
+	}
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_reservations WHERE node_id=$1", node).Scan(&count); err != nil || count != 1 {
+		t.Fatal("durable reservation mismatch", count, err)
+	}
+	exec("UPDATE browseai.browser_nodes SET generation=2,received_at=clock_timestamp(),draining=false WHERE id=$1", node)
+	if err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_browser_slot($1,$2,$3,$4,2)", id(8240), id(8210), id(8220), node).Scan(&ok); err != nil || ok {
+		t.Fatal("rotation released existing capacity hold", ok, err)
+	}
+}
