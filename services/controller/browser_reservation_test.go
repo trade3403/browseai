@@ -144,7 +144,7 @@ func TestBrowserQuotaAcrossNodes(t *testing.T) {
 	}
 	exec("INSERT INTO browseai.tenants(id,name) VALUES($1,'quota fixture')", tenant)
 	for i := 0; i < 4; i++ {
-		user := id(8310+i)
+		user := id(8310 + i)
 		exec("INSERT INTO browseai.users(id,login,password_hash) VALUES($1,$2,'fixture')", user, fmt.Sprintf("browser-quota-%d@example.invalid", i))
 		exec("INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES($1,$2,'user')", tenant, user)
 		digest := sha256.Sum256([]byte(user))
@@ -153,7 +153,7 @@ func TestBrowserQuotaAcrossNodes(t *testing.T) {
 	}
 	reserve := func(i int) (bool, error) {
 		var ok bool
-		digest := sha256.Sum256([]byte(id(8310+i)))
+		digest := sha256.Sum256([]byte(id(8310 + i)))
 		err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_authorized_browser_slot($1,$2,$3,$4,1)", digest[:], id(8340+i), tenant, id(8330+i)).Scan(&ok)
 		return ok, err
 	}
