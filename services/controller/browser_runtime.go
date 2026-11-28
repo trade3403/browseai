@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +58,7 @@ func browserIdentityCommand(ctx context.Context, db *sql.DB, args []string, inpu
 		if err != nil {
 			return err
 		}
-		f, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		f, err := openBrowserCredentialFile(destination)
 		if err != nil {
 			return errBrowserNode
 		}
