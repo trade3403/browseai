@@ -472,3 +472,7 @@ SHA 2dfe88e843d9730f5133c45979673d32eee3822b Push 46189062923 / PR 46189066133 �
 
 ### V0.4-1b-2b-2a 已验收；2b 凭据目录安全待 CI
 SHA dbcf9427c9146bfddf4adc753b50517e86296299 Push 46191063315 / PR 46191069232 均成功。Linux 使用逐级目录描述符 openat/no-follow、可信祖先、0700所属目录、独占0600文件；非 Linux 拒绝凭据生成直至 ACL 验收。补符号链接、覆盖及公开目录负例。新 CI 待确认；不宣称 Windows ACL 已实现。
+
+
+### V0.4-1b-2b-2b 测试目录权限修复（待 CI）
+SHA f3142ed43fd47f31969f20f028351a0c2fc57347 Push 46193030113 / PR 46193034128 均失败；PR database 141127944211 的 TestBrowserIdentityCommandPersistence 与 TestBrowserHeartbeatTLSRace 注册被拒绝，覆盖率75.5%。推定 t.TempDir 子目录权限未满足0700，两个夹具明确 chmod 0700，与既有目录安全单测一致。保留生产逐级 no-follow、所有者、权限检查和全部门禁；新 CI 待确认。

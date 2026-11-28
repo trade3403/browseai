@@ -36,6 +36,9 @@ func TestBrowserHeartbeatTLSRace(t *testing.T) {
 	const op2 = "00000000-0000-4000-8000-000000008023"
 	const op3 = "00000000-0000-4000-8000-000000008024"
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	command := func(action, generation, operation, destination string) {
 		t.Helper()
 		args := []string{action, id, generation, operation, destination}
