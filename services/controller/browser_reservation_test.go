@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"os"
@@ -44,10 +45,14 @@ func TestBrowserReservationCapacity(t *testing.T) {
 		exec("INSERT INTO browseai.tenants(id,name) VALUES($1,'browser fixture')", tenant)
 		exec("INSERT INTO browseai.users(id,login,password_hash) VALUES($1,$2,'fixture')", user, fmt.Sprintf("browser-capacity-%d@example.invalid", i))
 		exec("INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES($1,$2,'user')", tenant, user)
+		exec("INSERT INTO browseai.browser_tenant_limits(tenant_id,max_profiles) VALUES($1,1)", tenant)
+		digest := sha256.Sum256([]byte(user))
+		exec("INSERT INTO browseai.auth_sessions(id,tenant_id,user_id,token_digest,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 hour')", id(8250+i), tenant, user, digest[:])
 	}
 	reserve := func(i int, tenant, user string) (bool, error) {
 		var ok bool
-		err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_browser_slot($1,$2,$3,$4,1)", id(8230+i), tenant, user, node).Scan(&ok)
+		digest := sha256.Sum256([]byte(user))
+		err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_authorized_browser_slot($1,$2,$3,$4,1)", digest[:], id(8230+i), tenant, node).Scan(&ok)
 		return ok, err
 	}
 	if ok, err := reserve(0, id(8210), id(8220)); err != nil || ok {
@@ -88,7 +93,13 @@ func TestBrowserReservationCapacity(t *testing.T) {
 	if wins != 1 {
 		t.Fatal("node overbooked or unused", wins)
 	}
+	if err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_browser_slot($1,$2,$3,$4,1)", id(8241), id(8210), id(8220), node).Scan(&ok); err == nil {
+		t.Fatal("legacy unbound reservation accessible")
+	}
 	var count int
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_reservation_audit a JOIN browseai.browser_reservations r ON r.id=a.reservation_id WHERE r.node_id=$1", node).Scan(&count); err != nil || count != 1 {
+		t.Fatal("reservation audit missing", count, err)
+	}
 	if err := allocator.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_reservations").Scan(&count); err == nil {
 		t.Fatal("allocator can read reservation table")
 	}
@@ -96,7 +107,8 @@ func TestBrowserReservationCapacity(t *testing.T) {
 		t.Fatal("durable reservation mismatch", count, err)
 	}
 	exec("UPDATE browseai.browser_nodes SET generation=2,received_at=clock_timestamp(),draining=false WHERE id=$1", node)
-	if err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_browser_slot($1,$2,$3,$4,2)", id(8240), id(8210), id(8220), node).Scan(&ok); err != nil || ok {
+	digest := sha256.Sum256([]byte(id(8220)))
+	if err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_authorized_browser_slot($1,$2,$3,$4,2)", digest[:], id(8240), id(8210), node).Scan(&ok); err != nil || ok {
 		t.Fatal("rotation released existing capacity hold", ok, err)
 	}
 }
