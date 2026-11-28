@@ -112,3 +112,105 @@ func TestBrowserReservationCapacity(t *testing.T) {
 		t.Fatal("rotation released existing capacity hold", ok, err)
 	}
 }
+
+func TestBrowserQuotaAcrossNodes(t *testing.T) {
+	if os.Getenv("BROWSEAI_TEST_OWNER_DSN") == "" {
+		t.Skip("requires PostgreSQL integration fixture")
+	}
+	open := func(key string) *sql.DB {
+		t.Helper()
+		if os.Getenv(key) == "" {
+			t.Fatal("missing database role", key)
+		}
+		db, err := sql.Open("postgres", os.Getenv(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	owner := open("BROWSEAI_TEST_OWNER_DSN")
+	allocator := open("BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN")
+	quota := open("BROWSEAI_TEST_BROWSER_QUOTA_DSN")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+	tenant := id(8300)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := owner.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO browseai.tenants(id,name) VALUES($1,'quota fixture')", tenant)
+	for i := 0; i < 4; i++ {
+		user := id(8310+i)
+		exec("INSERT INTO browseai.users(id,login,password_hash) VALUES($1,$2,'fixture')", user, fmt.Sprintf("browser-quota-%d@example.invalid", i))
+		exec("INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES($1,$2,'user')", tenant, user)
+		digest := sha256.Sum256([]byte(user))
+		exec("INSERT INTO browseai.auth_sessions(id,tenant_id,user_id,token_digest,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 hour')", id(8320+i), tenant, user, digest[:])
+		exec("INSERT INTO browseai.browser_nodes(id,generation,credential_digest,capacity,received_at,draining) VALUES($1,1,$2,4,clock_timestamp(),false)", id(8330+i), digest[:])
+	}
+	reserve := func(i int) (bool, error) {
+		var ok bool
+		digest := sha256.Sum256([]byte(id(8310+i)))
+		err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_authorized_browser_slot($1,$2,$3,$4,1)", digest[:], id(8340+i), tenant, id(8330+i)).Scan(&ok)
+		return ok, err
+	}
+	if ok, err := reserve(0); err != nil || ok {
+		t.Fatal("missing quota admitted", ok, err)
+	}
+	setQuota := func(limit, operation int, want bool) {
+		t.Helper()
+		var ok bool
+		err := quota.QueryRowContext(ctx, "SELECT browseai.set_browser_tenant_quota($1,$2,$3)", tenant, limit, id(operation)).Scan(&ok)
+		if err != nil || ok != want {
+			t.Fatal("quota operation mismatch", ok, err)
+		}
+	}
+	setQuota(1, 8350, true)
+	setQuota(4, 8350, false)
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", id(8323))
+	if ok, err := reserve(3); err != nil || ok {
+		t.Fatal("revoked session admitted", ok, err)
+	}
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	results := make(chan outcome, 3)
+	for i := 0; i < 3; i++ {
+		go func(i int) {
+			ok, err := reserve(i)
+			results <- outcome{ok, err}
+		}(i)
+	}
+	wins := 0
+	for i := 0; i < 3; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.ok {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatal("cross-node quota exceeded", wins)
+	}
+	setQuota(0, 8351, true)
+	var count int
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_reservations WHERE tenant_id=$1", tenant).Scan(&count); err != nil || count != 1 {
+		t.Fatal("quota reduction removed durable hold", count, err)
+	}
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_quota_audit WHERE tenant_id=$1", tenant).Scan(&count); err != nil || count != 2 {
+		t.Fatal("quota audit mismatch", count, err)
+	}
+	var ok bool
+	if err := allocator.QueryRowContext(ctx, "SELECT browseai.set_browser_tenant_quota($1,4,$2)", tenant, id(8352)).Scan(&ok); err == nil {
+		t.Fatal("allocator can change quota")
+	}
+	if err := quota.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_tenant_limits").Scan(&count); err == nil {
+		t.Fatal("quota operator can read table")
+	}
+}
