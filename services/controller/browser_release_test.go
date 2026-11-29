@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"os"
 	"strconv"
 	"strings"
-	"os"
 	"testing"
 	"time"
 )
