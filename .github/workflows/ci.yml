@@ -93,6 +93,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_allocator NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_quota_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_reconciler NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_profile_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_node NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0001_initial.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/fixtures.sql
@@ -141,6 +142,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0037_browser_session_quota.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0038_browser_quota_operator.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0039_browser_release.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0039_browser_release.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0038_browser_quota_operator.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0037_browser_session_quota.down.sql
@@ -229,6 +232,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0037_browser_session_quota.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0038_browser_quota_operator.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0039_browser_release.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
@@ -271,6 +275,8 @@ jobs:
           export BROWSEAI_TEST_BROWSER_QUOTA_DSN="postgres://browseai_browser_quota_operator:ci-browser-quota-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_reconciler LOGIN PASSWORD 'ci-browser-reconciler-only'"
           export BROWSEAI_TEST_BROWSER_RECONCILER_DSN="postgres://browseai_browser_reconciler:ci-browser-reconciler-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_profile_operator LOGIN PASSWORD 'ci-browser-profile-only'"
+          export BROWSEAI_TEST_BROWSER_PROFILE_DSN="postgres://browseai_browser_profile_operator:ci-browser-profile-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_BROWSER_NODE_DSN="postgres://browseai_browser_node:ci-browser-node-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           cd services/controller
           go test -mod=readonly -race -coverprofile=coverage.out -count=1 -v ./...
