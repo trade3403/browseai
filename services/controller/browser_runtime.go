@@ -19,7 +19,7 @@ func newBrowserNodeServer(addr string, db *sql.DB) (*http.Server, error) {
 		return nil, errBrowserNode
 	}
 	return &http.Server{
-		Addr: addr, Handler: browserDatabaseHeartbeatHandler(db),
+		Addr: addr, Handler: browserNodeHTTPHandler(db),
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13},
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 8 * time.Second, IdleTimeout: 15 * time.Second,
