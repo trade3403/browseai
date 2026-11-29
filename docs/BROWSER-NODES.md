@@ -11,3 +11,7 @@
 
 ### 未启动预留人工释放（实验）
 `browser-release unstarted RESERVATION_UUID NODE_UUID GENERATION OPERATION_UUID EVIDENCE_SHA256` 仅供独立 reconciler 运维角色使用，要求 `BROWSEAI_BROWSER_RECONCILER_DSN` verify-full 和 stdin 完整 `APPROVE` 加上述参数（不含命令名）。先排空并独立确认从未授权启动、当前代际新鲜心跳及零占用；证据摘要仅绑定人工检查，不是进程停止证明。故障、旧代际、吊销节点继续保留预留，失败先核对审计。未来启用实际浏览器前必须封闭此入口或加入可靠启动状态门禁及真实停止 fencing。
+
+
+### Linux 本地 Profile 目录（实验）
+仅接受可信 0700 根目录与规范 UUID 租户/Profile 标识，通过目录描述符逐级 no-follow 打开；租户和 Profile 子目录均要求当前 UID、0700。持久锁文件 0600、单硬链接、非符号链接，通过非阻塞 flock 保证同一路径本地独占。禁止运行期间删除锁 inode。该原语尚未连接控制面 claim 或启动 Chromium；同 UID 进程仍有访问能力，需后续容器/独立 UID、加密存储及可信停止证明。非 Linux 尚未支持本地运行。
