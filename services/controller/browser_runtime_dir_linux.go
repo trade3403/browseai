@@ -25,7 +25,7 @@ func openBrowserRuntimeDir(root string, grant browserProfileGrant, identities *b
 	parts = append(parts, grant.Tenant, grant.Profile)
 	for i, part := range parts {
 		var st unix.Stat_t
-		if unix.Fstat(fd, &st) != nil || (st.Uid != 0 && st.Uid != uint32(os.Geteuid())) ||
+		if !browserRuntimeNoACL(fd) || unix.Fstat(fd, &st) != nil || (st.Uid != 0 && st.Uid != uint32(os.Geteuid())) ||
 			st.Mode&0022 != 0 || st.Mode&0001 == 0 {
 			return nil, errBrowserNode
 		}
@@ -34,7 +34,7 @@ func openBrowserRuntimeDir(root string, grant browserProfileGrant, identities *b
 			return nil, errBrowserNode
 		}
 		if i == len(parts)-1 {
-			if unix.Fstat(next, &st) != nil || st.Uid != id.UID || st.Gid != id.GID || st.Mode&07777 != 0700 {
+			if !browserRuntimeNoACL(next) || unix.Fstat(next, &st) != nil || st.Uid != id.UID || st.Gid != id.GID || st.Mode&07777 != 0700 {
 				unix.Close(next)
 				return nil, errBrowserNode
 			}
