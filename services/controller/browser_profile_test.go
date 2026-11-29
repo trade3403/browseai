@@ -29,6 +29,7 @@ func TestBrowserProfileExclusiveClaim(t *testing.T) {
 	allocator := open("BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN")
 	profile := open("BROWSEAI_TEST_BROWSER_PROFILE_DSN")
 	reconciler := open("BROWSEAI_TEST_BROWSER_RECONCILER_DSN")
+	nodeDB := open("BROWSEAI_TEST_BROWSER_NODE_DSN")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	const tenant = "00000000-0000-4000-8000-000000008500"
@@ -83,12 +84,33 @@ func TestBrowserProfileExclusiveClaim(t *testing.T) {
 				t.Fatal("invalid fence")
 			}
 			wins++
+			fence = r.fence
 		}
 	}
 	if wins != 1 {
 		t.Fatal("exclusive claim mismatch", wins)
 	}
+	check := func(generation, value int64, credential []byte, want bool) {
+		t.Helper()
+		var gotTenant, gotProfile string
+		err := nodeDB.QueryRowContext(ctx, "SELECT tenant_id,profile_id FROM browseai.check_browser_profile_claim($1,$2,$3,$4,$5)", node, generation, credential, reservation, value).Scan(&gotTenant, &gotProfile)
+		if want {
+			if err != nil || gotTenant != tenant || gotProfile != profileID {
+				t.Fatal("claim check rejected", err)
+			}
+		} else if err != sql.ErrNoRows {
+			t.Fatal("claim check did not reject", err)
+		}
+	}
+	check(1, fence.Int64, wrong[:], true)
+	check(2, fence.Int64, wrong[:], false)
+	check(1, fence.Int64+1, wrong[:], false)
+	check(1, fence.Int64, digest[:], false)
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+	check(1, fence.Int64, wrong[:], false)
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
 	exec("UPDATE browseai.browser_nodes SET draining=true WHERE id=$1", node)
+	check(1, fence.Int64, wrong[:], false)
 	if err := reconciler.QueryRowContext(ctx, "SELECT browseai.release_unstarted_browser_slot($1,$2,1,$3,$4)", reservation, node, operation, wrong[:]).Scan(&ok); err != nil || ok {
 		t.Fatal("claimed reservation released", ok, err)
 	}
