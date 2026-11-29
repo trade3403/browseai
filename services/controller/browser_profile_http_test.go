@@ -31,8 +31,8 @@ func TestBrowserProfileHTTP(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name, method, path, body, token string
-		version uint16
-		want int
+		version                         uint16
+		want                            int
 	}{
 		{"ok", "POST", "/node/profile/check", string(raw), token, tls.VersionTLS13, 200},
 		{"plain", "POST", "/node/profile/check", string(raw), token, 0, 403},
@@ -42,8 +42,8 @@ func TestBrowserProfileHTTP(t *testing.T) {
 		{"path", "POST", "/other", string(raw), token, tls.VersionTLS13, 404},
 		{"credential", "POST", "/node/profile/check", string(raw), "bad", tls.VersionTLS13, 403},
 		{"body", "POST", "/node/profile/check", "{}", token, tls.VersionTLS13, 400},
-		{"trailing", "POST", "/node/profile/check", string(raw)+"{}", token, tls.VersionTLS13, 400},
-		{"large", "POST", "/node/profile/check", strings.Repeat(" ", 3000)+string(raw), token, tls.VersionTLS13, 400},
+		{"trailing", "POST", "/node/profile/check", string(raw) + "{}", token, tls.VersionTLS13, 400},
+		{"large", "POST", "/node/profile/check", strings.Repeat(" ", 3000) + string(raw), token, tls.VersionTLS13, 400},
 		{"fence", "POST", "/node/profile/check", strings.Replace(string(raw), "\"fence\":2", "\"fence\":3", 1), token, tls.VersionTLS13, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

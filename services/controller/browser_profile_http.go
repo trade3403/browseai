@@ -12,14 +12,14 @@ import (
 )
 
 type browserProfileRequest struct {
-	ID string `json:"node_id"`
-	Generation int64 `json:"generation"`
+	ID          string `json:"node_id"`
+	Generation  int64  `json:"generation"`
 	Reservation string `json:"reservation_id"`
-	Fence int64 `json:"fence"`
+	Fence       int64  `json:"fence"`
 }
 
 type browserProfileGrant struct {
-	Tenant string `json:"tenant_id"`
+	Tenant  string `json:"tenant_id"`
 	Profile string `json:"profile_id"`
 }
 
