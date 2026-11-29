@@ -71,6 +71,24 @@ func newServer(addr string) *http.Server {
 
 func main() {
 	if len(os.Args) > 1 {
+		if os.Args[1] == "browser-release" {
+			dsn := os.Getenv("BROWSEAI_BROWSER_RECONCILER_DSN")
+			if !githubRoleDSNValid(dsn, "browseai_browser_reconciler") {
+				log.Fatal("invalid browser reconciliation TLS DSN")
+			}
+			db, err := sql.Open("postgres", dsn)
+			if err != nil {
+				log.Fatal("browser reconciliation database unavailable")
+			}
+			defer db.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if browserReleaseCommand(ctx, db, os.Args[2:], os.Stdin) != nil {
+				log.Fatal("browser release rejected; retain hold and reconcile before retry")
+			}
+			log.Print("browser release operation recorded")
+			return
+		}
 		if os.Args[1] == "browser-quota" {
 			dsn := os.Getenv("BROWSEAI_BROWSER_QUOTA_DSN")
 			if !githubRoleDSNValid(dsn, "browseai_browser_quota_operator") {

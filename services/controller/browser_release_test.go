@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"strconv"
+	"strings"
 	"os"
 	"testing"
 	"time"
@@ -30,6 +33,9 @@ func TestBrowserReleaseReconciliation(t *testing.T) {
 	reconciler := open("BROWSEAI_TEST_BROWSER_RECONCILER_DSN")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if browserReconcilerReady(ctx, reconciler) != nil || browserReconcilerReady(ctx, allocator) == nil || browserReconcilerReady(ctx, owner) == nil || browserReconcilerReady(ctx, nil) == nil {
+		t.Fatal("reconciler role validation mismatch")
+	}
 	const tenant = "00000000-0000-4000-8000-000000008400"
 	const user = "00000000-0000-4000-8000-000000008401"
 	const node = "00000000-0000-4000-8000-000000008402"
@@ -62,10 +68,10 @@ func TestBrowserReleaseReconciliation(t *testing.T) {
 	}
 	release := func(id, operation string, generation int, want bool) {
 		t.Helper()
-		var ok bool
-		err := reconciler.QueryRowContext(ctx, "SELECT browseai.release_unstarted_browser_slot($1,$2,$3,$4,$5)", id, node, generation, operation, evidence[:]).Scan(&ok)
-		if err != nil || ok != want {
-			t.Fatal("release mismatch", ok, err)
+		args := []string{"unstarted", id, node, strconv.Itoa(generation), operation, hex.EncodeToString(evidence[:])}
+		err := browserReleaseCommand(ctx, reconciler, args, strings.NewReader("APPROVE "+strings.Join(args, " ")))
+		if (err == nil) != want {
+			t.Fatal("release mismatch", err)
 		}
 	}
 	reserve(first, true)
@@ -76,7 +82,33 @@ func TestBrowserReleaseReconciliation(t *testing.T) {
 	release(first, op1, 1, false)
 	exec("UPDATE browseai.browser_nodes SET occupied=0 WHERE id=$1", node)
 	release(first, op1, 2, false)
-	release(first, op1, 1, true)
+	// Concurrent direct database calls distinguish an expected rejection
+	// from a database transport error; precisely one release may commit.
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	results := make(chan outcome, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			var ok bool
+			err := reconciler.QueryRowContext(ctx, "SELECT browseai.release_unstarted_browser_slot($1,$2,1,$3,$4)", first, node, op1, evidence[:]).Scan(&ok)
+			results <- outcome{ok, err}
+		}()
+	}
+	wins := 0
+	for i := 0; i < 8; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.ok {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatal("concurrent release mismatch", wins)
+	}
 	release(first, op2, 1, false)
 	exec("UPDATE browseai.browser_nodes SET draining=false,received_at=clock_timestamp() WHERE id=$1", node)
 	reserve(first, false)
@@ -93,5 +125,9 @@ func TestBrowserReleaseReconciliation(t *testing.T) {
 	}
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_release_audit WHERE node_id=$1", node).Scan(&count); err != nil || count != 1 {
 		t.Fatal("release audit mismatch", count, err)
+	}
+	release(second, op2, 1, true)
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_reservations WHERE tenant_id=$1 AND released_at IS NULL", tenant).Scan(&count); err != nil || count != 0 {
+		t.Fatal("CLI release did not clear live hold", count, err)
 	}
 }
