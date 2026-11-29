@@ -520,3 +520,6 @@ SHA d14c00203a0d39ddc8dc869f81cef1ddb915cf1b Push 46211772170 / PR 46211775909 �
 
 ### V0.4-3b-1 已验收；3b-2a 节点 claim 校验与跨进程锁待 CI
 SHA bbf2084a663f2b233cda4181c87d68dfd576f430 Push 46213474285 / PR 46213477962 均成功。0041 增加节点专用凭据、代际、reservation、fence 与原会话状态绑定的只读 claim 校验，更新节点有效权限白名单；真实 PG 错误凭据/代际/fence、吊销会话与排空负例。Linux 独立子进程 flock 争抢与重开测试。尚未接入 TLS claim 接口或本地授权获取，校验不是启动票据；独立 UID、加密及停止 fencing 待开发。新 CI 待验收。
+
+### V0.4-3b-2b1 已验收；3b-2b2 TLS 客户端与本地锁待 CI
+SHA 10adff3ecc9e76728b07f667eeea0bbc7fca53d6 Push 46269102023 / PR 46269108049 均成功。新增仅可信 HTTPS origin、TLS1.3、证书校验、禁止重定向及环境代理、有界响应的客户端；Linux 加锁前后复核同一授权，失败关闭锁。真实 loopback TLS 模拟控制面测试，拒绝错误 fence、不可信证书、复核失败及重复锁。尚未连接实际节点运行命令或 Chromium，不是启动票据；真实 PostgreSQL TLS 全链路、独立 UID、加密与可信停止仍待验收。
