@@ -523,3 +523,6 @@ SHA bbf2084a663f2b233cda4181c87d68dfd576f430 Push 46213474285 / PR 46213477962 �
 
 ### V0.4-3b-2b1 已验收；3b-2b2 TLS 客户端与本地锁待 CI
 SHA 10adff3ecc9e76728b07f667eeea0bbc7fca53d6 Push 46269102023 / PR 46269108049 均成功。新增仅可信 HTTPS origin、TLS1.3、证书校验、禁止重定向及环境代理、有界响应的客户端；Linux 加锁前后复核同一授权，失败关闭锁。真实 loopback TLS 模拟控制面测试，拒绝错误 fence、不可信证书、复核失败及重复锁。尚未连接实际节点运行命令或 Chromium，不是启动票据；真实 PostgreSQL TLS 全链路、独立 UID、加密与可信停止仍待验收。
+
+### V0.4-3b-2b2 已验收；3b-2c1 数据库 TLS 独占锁全链路待 CI
+SHA 3aedc44bcfd9de7c1641ba7e0215ee5330178949 Push 46272033664 / PR 46272039805 均成功，PR 10/10。新增真实 PostgreSQL 独立角色、持久 claim、实际 TLS1.3 服务及 Linux 本地锁联动测试；错误 fence/代际/凭据、首次检查后吊销会话、过期心跳、排空及重复占用拒绝，复核失败释放本地锁。仅测试夹具，不启动 Chromium，不构成持续授权或停止证明。独立 UID、加密与可信停止后续开发。新 CI 待验收。

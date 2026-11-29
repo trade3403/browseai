@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
+	if os.Getenv("BROWSEAI_TEST_OWNER_DSN") == "" {
+		t.Skip("requires PostgreSQL integration fixture")
+	}
+	open := func(key string) *sql.DB {
+		t.Helper()
+		if os.Getenv(key) == "" {
+			t.Fatal("missing database role", key)
+		}
+		db, err := sql.Open("postgres", os.Getenv(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	owner := open("BROWSEAI_TEST_OWNER_DSN")
+	allocator := open("BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN")
+	profile := open("BROWSEAI_TEST_BROWSER_PROFILE_DSN")
+	nodeDB := open("BROWSEAI_TEST_BROWSER_NODE_DSN")
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	const tenant = "00000000-0000-4000-8000-000000008720"
+	const user = "00000000-0000-4000-8000-000000008721"
+	const node = "00000000-0000-4000-8000-000000008722"
+	const session = "00000000-0000-4000-8000-000000008723"
+	const reservation = "00000000-0000-4000-8000-000000008724"
+	const profileID = "00000000-0000-4000-8000-000000008725"
+	token, err := newBrowserCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeDigest, err := browserCredentialDigest(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("synthetic profile database TLS session"))
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := owner.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO browseai.tenants(id,name) VALUES($1,'profile TLS fixture')", tenant)
+	exec("INSERT INTO browseai.users(id,login,password_hash) VALUES($1,'browser-profile-tls@example.invalid','fixture')", user)
+	exec("INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES($1,$2,'user')", tenant, user)
+	exec("INSERT INTO browseai.auth_sessions(id,tenant_id,user_id,token_digest,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '1 hour')", session, tenant, user, digest[:])
+	exec("INSERT INTO browseai.browser_tenant_limits(tenant_id,max_profiles) VALUES($1,1)", tenant)
+	exec("INSERT INTO browseai.browser_nodes(id,generation,credential_digest,capacity,received_at,draining) VALUES($1,1,$2,1,clock_timestamp(),false)", node, nodeDigest[:])
+	var ok bool
+	if err := allocator.QueryRowContext(ctx, "SELECT browseai.reserve_authorized_browser_slot($1,$2,$3,$4,1)", digest[:], reservation, tenant, node).Scan(&ok); err != nil || !ok {
+		t.Fatal("reservation rejected", err)
+	}
+	var fence int64
+	if err := profile.QueryRowContext(ctx, "SELECT browseai.claim_browser_profile($1,$2,$3)", digest[:], reservation, profileID).Scan(&fence); err != nil || fence <= 0 {
+		t.Fatal("claim rejected", err)
+	}
+	if err := browserNodeReady(ctx, nodeDB); err != nil {
+		t.Fatal("node role not ready", err)
+	}
+	config, err := newBrowserNodeServer("127.0.0.1:8443", nodeDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(config.Handler)
+	server.TLS = config.TLSConfig.Clone()
+	server.StartTLS()
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	check, err := newBrowserProfileClient(server.URL, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	in := browserProfileRequest{ID: node, Generation: 1, Reservation: reservation, Fence: fence}
+	reject := func(request browserProfileRequest, credential string, checker browserProfileChecker) {
+		t.Helper()
+		if hold, err := acquireAuthorizedBrowserProfile(ctx, root, request, credential, checker); err == nil {
+			hold.close()
+			t.Fatal("unexpected hold")
+		}
+	}
+	wrong := in
+	wrong.Fence++
+	reject(wrong, token, check)
+	wrong = in
+	wrong.Generation++
+	reject(wrong, token, check)
+	other, err := newBrowserCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject(in, other, check)
+	if _, err := os.Stat(filepath.Join(root, tenant)); !os.IsNotExist(err) {
+		t.Fatal("unauthorized request touched disk")
+	}
+	// Revoke the actual session after the first TLS check. The second
+	// check must reject it and release the local exclusive hold.
+	revoke := func(ctx context.Context, request browserProfileRequest, credential string) (browserProfileGrant, error) {
+		grant, err := check(ctx, request, credential)
+		if err == nil {
+			exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+		}
+		return grant, err
+	}
+	reject(in, token, revoke)
+	reject(in, token, check)
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
+	hold, err := acquireAuthorizedBrowserProfile(ctx, root, in, token, check)
+	if err != nil {
+		t.Fatal("valid hold rejected", err)
+	}
+	defer func() {
+		if hold.lock != nil {
+			hold.close()
+		}
+	}()
+	reject(in, token, check)
+	if err := hold.close(); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp()-interval '31 seconds' WHERE id=$1", node)
+	reject(in, token, check)
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp(),draining=true WHERE id=$1", node)
+	reject(in, token, check)
+	exec("UPDATE browseai.browser_nodes SET draining=false WHERE id=$1", node)
+	again, err := acquireAuthorizedBrowserProfile(ctx, root, in, token, check)
+	if err != nil {
+		t.Fatal("hold not reusable", err)
+	}
+	if err := again.close(); err != nil {
+		t.Fatal(err)
+	}
+}
