@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -134,6 +136,9 @@ func TestBrowserQuotaAcrossNodes(t *testing.T) {
 	quota := open("BROWSEAI_TEST_BROWSER_QUOTA_DSN")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if browserQuotaReady(ctx, quota) != nil || browserQuotaReady(ctx, allocator) == nil || browserQuotaReady(ctx, owner) == nil || browserQuotaReady(ctx, nil) == nil {
+		t.Fatal("quota role validation mismatch")
+	}
 	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 	tenant := id(8300)
 	exec := func(q string, args ...any) {
@@ -162,10 +167,10 @@ func TestBrowserQuotaAcrossNodes(t *testing.T) {
 	}
 	setQuota := func(limit, operation int, want bool) {
 		t.Helper()
-		var ok bool
-		err := quota.QueryRowContext(ctx, "SELECT browseai.set_browser_tenant_quota($1,$2,$3)", tenant, limit, id(operation)).Scan(&ok)
-		if err != nil || ok != want {
-			t.Fatal("quota operation mismatch", ok, err)
+		args := []string{"set", tenant, strconv.Itoa(limit), id(operation)}
+		err := browserQuotaCommand(ctx, quota, args, strings.NewReader("APPROVE "+strings.Join(args, " ")))
+		if (err == nil) != want {
+			t.Fatal("quota operation mismatch", err)
 		}
 	}
 	setQuota(1, 8350, true)

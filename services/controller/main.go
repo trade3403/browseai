@@ -71,6 +71,24 @@ func newServer(addr string) *http.Server {
 
 func main() {
 	if len(os.Args) > 1 {
+		if os.Args[1] == "browser-quota" {
+			dsn := os.Getenv("BROWSEAI_BROWSER_QUOTA_DSN")
+			if !githubRoleDSNValid(dsn, "browseai_browser_quota_operator") {
+				log.Fatal("invalid browser quota TLS DSN")
+			}
+			db, err := sql.Open("postgres", dsn)
+			if err != nil {
+				log.Fatal("browser quota database unavailable")
+			}
+			defer db.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if browserQuotaCommand(ctx, db, os.Args[2:], os.Stdin) != nil {
+				log.Fatal("browser quota operation rejected; reconcile before retry")
+			}
+			log.Print("browser quota operation recorded")
+			return
+		}
 		if os.Args[1] == "browser-heartbeat" {
 			dsn := os.Getenv("BROWSEAI_BROWSER_NODE_DSN")
 			if len(os.Args) != 2 || !githubRoleDSNValid(dsn, "browseai_browser_node") {
