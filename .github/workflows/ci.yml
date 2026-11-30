@@ -95,6 +95,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_reconciler NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_profile_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_record_reader NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_record_writer NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_node NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0001_initial.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/fixtures.sql
@@ -148,6 +149,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.down.sql
@@ -246,6 +249,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
@@ -290,6 +294,8 @@ jobs:
           export BROWSEAI_TEST_BROWSER_RECONCILER_DSN="postgres://browseai_browser_reconciler:ci-browser-reconciler-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_profile_operator LOGIN PASSWORD 'ci-browser-profile-only'"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_record_reader LOGIN PASSWORD 'ci-browser-record-reader-only'"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_record_writer LOGIN PASSWORD 'ci-browser-record-writer-only'"
+          export BROWSEAI_TEST_BROWSER_RECORD_WRITER_DSN="postgres://browseai_browser_record_writer:ci-browser-record-writer-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_BROWSER_RECORD_READER_DSN="postgres://browseai_browser_record_reader:ci-browser-record-reader-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_BROWSER_PROFILE_DSN="postgres://browseai_browser_profile_operator:ci-browser-profile-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_BROWSER_NODE_DSN="postgres://browseai_browser_node:ci-browser-node-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"

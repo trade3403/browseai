@@ -34,6 +34,7 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	profile := open("BROWSEAI_TEST_BROWSER_PROFILE_DSN")
 	nodeDB := open("BROWSEAI_TEST_BROWSER_NODE_DSN")
 	reader := open("BROWSEAI_TEST_BROWSER_RECORD_READER_DSN")
+	writer := open("BROWSEAI_TEST_BROWSER_RECORD_WRITER_DSN")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	const tenant = "00000000-0000-4000-8000-000000008720"
@@ -179,6 +180,39 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	if _, err := nodeDB.ExecContext(ctx, readHead, node, 1, nodeDigest[:], reservation, fence); err == nil {
 		t.Fatal("node role has record reader access")
 	}
+
+	const scopedPublish = "SELECT browseai.publish_browser_profile_record($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+	fifthDigest := sha256.Sum256([]byte("synthetic fifth ciphertext"))
+	const fifthID = "00000000000000000000000000000005"
+	publishScoped := func(f, expected int64, target string, want bool) {
+		t.Helper()
+		var ok bool
+		if err := writer.QueryRowContext(ctx, scopedPublish, node, 1, nodeDigest[:], reservation, f, tenant, target, expected, fifthID, fifthDigest[:]).Scan(&ok); err != nil || ok != want {
+			t.Fatalf("scoped publish accepted=%v want=%v err=%v", ok, want, err)
+		}
+	}
+	publishScoped(fence+1, 4, profileID, false)
+	publishScoped(fence, 4, tenant, false)
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+	publishScoped(fence, 4, profileID, false)
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
+	publishScoped(fence, 4, profileID, true)
+	publishScoped(fence, 4, profileID, false)
+	if err := read(fence); err != nil || gotGeneration != 5 || gotID != fifthID {
+		t.Fatal("published head not visible", err)
+	}
+	if _, err := writer.ExecContext(ctx, publish, tenant, profileID, 5, firstID, firstDigest[:]); err == nil {
+		t.Fatal("writer reached owner-only primitive")
+	}
+	if _, err := writer.ExecContext(ctx, "SELECT * FROM browseai.browser_profile_record_history"); err == nil {
+		t.Fatal("writer has direct table access")
+	}
+	for _, db := range []*sql.DB{reader, nodeDB, allocator, profile} {
+		if _, err := db.ExecContext(ctx, scopedPublish, node, 1, nodeDigest[:], reservation, fence, tenant, profileID, 5, firstID, firstDigest[:]); err == nil {
+			t.Fatal("untrusted role reached writer")
+		}
+	}
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}

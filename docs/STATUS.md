@@ -577,3 +577,6 @@ SHA eefdb24d1c7a66d68bfbb5162d08ae08d469d829 Push 46408256214 / PR 46408266314 �
 
 ### V0.4 历史防重放已验收；独立可信版本读取角色待 CI
 SHA b77310309fe57a10e1ad3ebe6ffa28ac443f9c79 Push 46413129458 / PR 46413141124 均成功，20/20。新增0044独立 NOLOGIN 角色 browseai_browser_record_reader（运维预置），只允许通过节点凭据、generation、reservation、fence 和有效会话读取当前版本引用；无记录时返回授权身份与NULL引用。真实 PG 夹具新增正向、错误fence、会话撤销、直接表读取/owner更新及节点角色越权拒绝测试；CI使用独立合成登录，迁移往返保留。尚未实现可信写入角色、Go启动权限检查、服务接线及崩溃恢复，不开放生产入口。新 CI 待验收。
+
+### V0.4 独立读取角色已验收；可信写入角色待 CI
+SHA bb8e1aa12458d49b0bcc01899cb65357abe25abf Push 46418020844 / PR 46418030821 均成功，20/20。新增0045独立 NOLOGIN 写入角色，绑定节点凭据、generation、reservation、fence、租户/Profile、有效用户会话及心跳，锁内调用历史 CAS 并在授权过期时回滚。真实 PG 夹具补正确发布、错误 fence/Profile、撤销、重复、角色隔离与读取联动。SQL 不能自行验证磁盘密文，必须由后续受信服务验证持久性及摘要；尚未开放生产登录、Go 运行入口或崩溃恢复。新 CI 待验收。
