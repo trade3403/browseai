@@ -292,6 +292,9 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	journalRoot := t.TempDir()
+	if err := os.Chmod(journalRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
 	journalKey := sha256.Sum256([]byte("synthetic independent journal key"))
 	candidate, err := stageBrowserProfileVersion(recordRoot, key[:], latest.Grant, latest.Generation, []byte("journaled fixture"))
 	if err != nil {

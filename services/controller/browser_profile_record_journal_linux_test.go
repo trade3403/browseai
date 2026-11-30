@@ -9,6 +9,9 @@ import (
 
 func TestBrowserRecordIntentDiscovery(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	key := bytes.Repeat([]byte{19}, 32)
 	grant := browserProfileGrant{Tenant: "00000000-0000-4000-8000-000000008712", Profile: "00000000-0000-4000-8000-000000008713"}
 	v := browserRecordIntent{Previous: browserProfileRecordRef{Grant: grant}, Candidate: browserProfileRecordRef{Grant: grant, Generation: 1, ID: "00000000000000000000000000000001", Digest: [32]byte{1}}}

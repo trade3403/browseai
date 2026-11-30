@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -28,7 +29,7 @@ func discoverBrowserRecordIntents(root string, key []byte, limit int) ([]browser
 		return nil, errBrowserNode
 	}
 	names, err := f.Readdirnames(limit + 1)
-	if err != nil || len(names) > limit {
+	if (err != nil && err != io.EOF) || len(names) > limit {
 		return nil, errBrowserNode
 	}
 	sort.Strings(names)
