@@ -314,6 +314,37 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 		t.Fatal("journal recovery failed", err)
 	}
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
+
+	// Inspect a durable committed intent and an unpublished candidate
+	// without modifying either file or the database head.
+	recoveryNext, err := stageBrowserProfileVersion(recordRoot, key[:], candidate.Grant, candidate.Generation, []byte("recovery inspection fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveBrowserRecordIntent(journalRoot, journalKey[:], browserRecordIntent{Previous: candidate, Candidate: recoveryNext}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := inspectBrowserRecordRecovery(ctx, reader, journalRoot, recordRoot, journalKey[:], key[:], recordRequest, token, 8)
+	if err != nil || len(report) != 2 {
+		t.Fatal("recovery report failed", err)
+	}
+	states := make(map[string]browserRecordResolution)
+	for _, item := range report {
+		states[item.ID] = item.Resolution
+	}
+	if states[candidate.ID] != browserRecordCurrent || states[recoveryNext.ID] != browserRecordRetryable {
+		t.Fatal("incorrect recovery classifications")
+	}
+	unchanged, err := readBrowserRecordHead(ctx, reader, recordRequest, token)
+	if err != nil || unchanged != candidate {
+		t.Fatal("inspection modified record head", err)
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+	if report, err := inspectBrowserRecordRecovery(ctx, reader, journalRoot, recordRoot, journalKey[:], key[:], recordRequest, token, 8); err == nil || report != nil {
+		t.Fatal("revoked recovery inspection accepted")
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
