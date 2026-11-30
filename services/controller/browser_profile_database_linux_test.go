@@ -69,6 +69,36 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	if err := profile.QueryRowContext(ctx, "SELECT browseai.claim_browser_profile($1,$2,$3)", digest[:], reservation, profileID).Scan(&fence); err != nil || fence <= 0 {
 		t.Fatal("claim rejected", err)
 	}
+
+	// Owner-only version publication is deliberately not a runtime endpoint.
+	firstDigest := sha256.Sum256([]byte("synthetic first ciphertext"))
+	secondDigest := sha256.Sum256([]byte("synthetic second ciphertext"))
+	const firstID = "00000000000000000000000000000001"
+	const secondID = "00000000000000000000000000000002"
+	const publish = "SELECT browseai.advance_browser_profile_record($1,$2,$3,$4,$5)"
+	advance := func(expected int64, record string, sum [32]byte, want bool) {
+		t.Helper()
+		var accepted bool
+		if err := owner.QueryRowContext(ctx, publish, tenant, profileID, expected, record, sum[:]).Scan(&accepted); err != nil || accepted != want {
+			t.Fatalf("record CAS: accepted=%v want=%v err=%v", accepted, want, err)
+		}
+	}
+	advance(0, firstID, firstDigest, true)
+	advance(0, secondID, secondDigest, false)
+	advance(1, firstID, firstDigest, false)
+	advance(1, secondID, secondDigest, true)
+	advance(1, firstID, firstDigest, false)
+	var generation int64
+	var recordID string
+	if err := owner.QueryRowContext(ctx, "SELECT generation,record_id FROM browseai.browser_profile_record_heads WHERE profile_id=$1", profileID).Scan(&generation, &recordID); err != nil || generation != 2 || recordID != secondID {
+		t.Fatal("incorrect durable record head", err)
+	}
+	for _, db := range []*sql.DB{allocator, profile, nodeDB} {
+		var accepted bool
+		if err := db.QueryRowContext(ctx, publish, tenant, profileID, 2, firstID, firstDigest[:]).Scan(&accepted); err == nil {
+			t.Fatal("runtime role reached owner-only publication")
+		}
+	}
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
