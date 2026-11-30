@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -92,5 +93,51 @@ func TestBrowserRuntimeRealUIDIsolation(t *testing.T) {
 	raw, err := os.ReadFile(credential)
 	if err != nil || string(raw) != "synthetic fixture" {
 		t.Fatal("control credential changed", err)
+	}
+	// The same mandatory privileged fixture exercises the linked hold.
+	if err := hold.close(); err != nil {
+		t.Fatal(err)
+	}
+	token, err := newBrowserCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := browserProfileRequest{ID: a.Tenant, Reservation: a.Profile, Generation: 1, Fence: 1}
+	calls := 0
+	denyAt := 0
+	check := func(_ context.Context, got browserProfileRequest, credential string) (browserProfileGrant, error) {
+		calls++
+		if got != in || credential != token || calls == denyAt {
+			return browserProfileGrant{}, errBrowserNode
+		}
+		return a, nil
+	}
+	ctx := context.Background()
+	denyAt = 3
+	if h, err := acquireAuthorizedBrowserRuntime(ctx, control, root, in, token, check, m); err == nil {
+		h.close()
+		t.Fatal("revoked runtime accepted")
+	}
+	denyAt = 0
+	h, err := acquireAuthorizedBrowserRuntime(ctx, control, root, in, token, check, m)
+	if err != nil {
+		t.Fatal("valid linked runtime rejected", err)
+	}
+	if h.grant != a || h.dir == nil {
+		t.Fatal("wrong runtime binding")
+	}
+	if duplicate, err := acquireAuthorizedBrowserRuntime(ctx, control, root, in, token, check, m); err == nil {
+		duplicate.close()
+		t.Fatal("duplicate runtime accepted")
+	}
+	if err := h.close(); err != nil {
+		t.Fatal(err)
+	}
+	h, err = acquireAuthorizedBrowserRuntime(ctx, control, root, in, token, check, m)
+	if err != nil {
+		t.Fatal("runtime lock was not released", err)
+	}
+	if err := h.close(); err != nil {
+		t.Fatal(err)
 	}
 }
