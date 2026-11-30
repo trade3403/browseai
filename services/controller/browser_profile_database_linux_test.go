@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -99,6 +100,56 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 			t.Fatal("runtime role reached owner-only publication")
 		}
 	}
+
+	// A previously committed ID or digest cannot be republished even at
+	// the correct current generation.
+	advance(2, firstID, firstDigest, false)
+	advance(2, "00000000000000000000000000000003", firstDigest, false)
+	advance(2, firstID, sha256.Sum256([]byte("different ciphertext")), false)
+	thirdDigest := sha256.Sum256([]byte("synthetic third ciphertext"))
+	const thirdID = "00000000000000000000000000000003"
+	tx, err := owner.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var accepted bool
+	if err := tx.QueryRowContext(ctx, publish, tenant, profileID, 2, thirdID, thirdDigest[:]).Scan(&accepted); err != nil || !accepted {
+		t.Fatal("transactional publication rejected", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	advance(2, thirdID, thirdDigest, true)
+	type result struct {
+		ok  bool
+		err error
+	}
+	results := make(chan result, 8)
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			id := fmt.Sprintf("%032x", 100+i)
+			sum := sha256.Sum256([]byte(id))
+			var ok bool
+			err := owner.QueryRowContext(ctx, publish, tenant, profileID, 3, id, sum[:]).Scan(&ok)
+			results <- result{ok: ok, err: err}
+		}(i)
+	}
+	winners := 0
+	for i := 0; i < 8; i++ {
+		got := <-results
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.ok {
+			winners++
+		}
+	}
+	var count int
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM browseai.browser_profile_record_history WHERE profile_id=$1", profileID).Scan(&count); err != nil || count != 4 || winners != 1 {
+		t.Fatalf("history count=%d winners=%d err=%v", count, winners, err)
+	}
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}

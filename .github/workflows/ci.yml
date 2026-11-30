@@ -145,6 +145,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0041_browser_profile_check.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0041_browser_profile_check.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.down.sql
@@ -239,6 +241,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0041_browser_profile_check.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
