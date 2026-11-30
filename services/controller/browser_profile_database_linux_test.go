@@ -286,6 +286,31 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	}
 	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
+
+	latest, err := readBrowserRecordHead(ctx, reader, recordRequest, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalRoot := t.TempDir()
+	journalKey := sha256.Sum256([]byte("synthetic independent journal key"))
+	candidate, err := stageBrowserProfileVersion(recordRoot, key[:], latest.Grant, latest.Generation, []byte("journaled fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := browserRecordIntent{Previous: latest, Candidate: candidate}
+	resolution, err = publishJournaledBrowserRecord(ctx, reader, writer, journalRoot, recordRoot, journalKey[:], key[:], recordRequest, token, intent)
+	if err != nil || resolution != browserRecordCurrent {
+		t.Fatal("journaled publication failed", err)
+	}
+	intents, err := discoverBrowserRecordIntents(journalRoot, journalKey[:], 8)
+	if err != nil || len(intents) != 1 || intents[0] != intent {
+		t.Fatal("durable publication intent missing", err)
+	}
+	resolution, err = recoverBrowserRecordIntent(ctx, reader, journalRoot, recordRoot, candidate.ID, journalKey[:], key[:], recordRequest, token)
+	if err != nil || resolution != browserRecordCurrent {
+		t.Fatal("journal recovery failed", err)
+	}
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
