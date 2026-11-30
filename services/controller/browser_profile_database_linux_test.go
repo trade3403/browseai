@@ -33,6 +33,7 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	allocator := open("BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN")
 	profile := open("BROWSEAI_TEST_BROWSER_PROFILE_DSN")
 	nodeDB := open("BROWSEAI_TEST_BROWSER_NODE_DSN")
+	reader := open("BROWSEAI_TEST_BROWSER_RECORD_READER_DSN")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	const tenant = "00000000-0000-4000-8000-000000008720"
@@ -150,6 +151,34 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 		t.Fatalf("history count=%d winners=%d err=%v", count, winners, err)
 	}
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
+
+	const readHead = "SELECT tenant_id,profile_id,generation,record_id,record_digest FROM browseai.read_browser_profile_record($1,$2,$3,$4,$5)"
+	var gotTenant, gotProfile, gotID string
+	var gotGeneration int64
+	var gotDigest []byte
+	read := func(f int64) error {
+		return reader.QueryRowContext(ctx, readHead, node, 1, nodeDigest[:], reservation, f).Scan(&gotTenant, &gotProfile, &gotGeneration, &gotID, &gotDigest)
+	}
+	if err := read(fence); err != nil || gotTenant != tenant || gotProfile != profileID || gotGeneration != 4 || len(gotDigest) != 32 {
+		t.Fatal("scoped record head rejected", err)
+	}
+	if err := read(fence + 1); err != sql.ErrNoRows {
+		t.Fatal("wrong fence accepted", err)
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+	if err := read(fence); err != sql.ErrNoRows {
+		t.Fatal("revoked session accepted", err)
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
+	if _, err := reader.ExecContext(ctx, "SELECT * FROM browseai.browser_profile_record_heads"); err == nil {
+		t.Fatal("reader has direct table access")
+	}
+	if _, err := reader.ExecContext(ctx, publish, tenant, profileID, 4, firstID, firstDigest[:]); err == nil {
+		t.Fatal("reader has owner publication access")
+	}
+	if _, err := nodeDB.ExecContext(ctx, readHead, node, 1, nodeDigest[:], reservation, fence); err == nil {
+		t.Fatal("node role has record reader access")
+	}
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
