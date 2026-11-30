@@ -345,6 +345,33 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	}
 	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
+
+	// Recovery admission must retain the same lock as runtime preparation.
+	recoveryControl := t.TempDir()
+	if err := os.Chmod(recoveryControl, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if hold, err := acquireRecoveredBrowserProfile(ctx, reader, recoveryControl, journalRoot, recordRoot, journalKey[:], key[:], recordRequest, token, 8); err == nil {
+		hold.close()
+		t.Fatal("unresolved journal admitted")
+	}
+	cleanJournal := t.TempDir()
+	if err := os.Chmod(cleanJournal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	recoveryHold, err := acquireRecoveredBrowserProfile(ctx, reader, recoveryControl, cleanJournal, recordRoot, journalKey[:], key[:], recordRequest, token, 8)
+	if err != nil {
+		t.Fatal("verified current head admission failed", err)
+	}
+	if duplicate, err := acquireBrowserProfile(recoveryControl, tenant, profileID); err == nil {
+		duplicate.close()
+		recoveryHold.close()
+		t.Fatal("recovery did not retain exclusive lock")
+	}
+	if err := recoveryHold.close(); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
