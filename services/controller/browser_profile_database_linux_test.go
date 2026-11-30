@@ -253,6 +253,39 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 		t.Fatal("stale publication accepted")
 	}
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
+
+	// Reconciliation never deletes files or advances the head. An ambiguous
+	// result can only be retried with the original candidate and CAS.
+	resolution, err := reconcileBrowserRecord(ctx, reader, recordRoot, key[:], recordRequest, token, head, staged)
+	if err != nil || resolution != browserRecordCurrent {
+		t.Fatal("committed candidate not reconciled", err)
+	}
+	next, err := stageBrowserProfileVersion(recordRoot, key[:], current.Grant, current.Generation, []byte("next synthetic record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolution, err = reconcileBrowserRecord(ctx, reader, recordRoot, key[:], recordRequest, token, current, next)
+	if err != nil || resolution != browserRecordRetryable {
+		t.Fatal("unpublished candidate not retryable", err)
+	}
+	competing, err := stageBrowserProfileVersion(recordRoot, key[:], current.Grant, current.Generation, []byte("competing synthetic record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishVerifiedBrowserRecord(ctx, writer, recordRoot, key[:], recordRequest, token, current.Generation, competing); err != nil {
+		t.Fatal(err)
+	}
+	resolution, err = reconcileBrowserRecord(ctx, reader, recordRoot, key[:], recordRequest, token, current, next)
+	if err != nil || resolution != browserRecordConflict {
+		t.Fatal("competing head not detected", err)
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+	resolution, err = reconcileBrowserRecord(ctx, reader, recordRoot, key[:], recordRequest, token, current, competing)
+	if err == nil || resolution != browserRecordUnknown {
+		t.Fatal("revoked reconciliation accepted")
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
