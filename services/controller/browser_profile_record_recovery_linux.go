@@ -7,7 +7,7 @@ import (
 )
 
 type browserRecordRecoveryItem struct {
-	ID string
+	ID         string
 	Resolution browserRecordResolution
 }
 
