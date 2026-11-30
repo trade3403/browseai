@@ -213,6 +213,46 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 		}
 	}
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
+
+	if err := browserRecordRoleReady(ctx, reader, false); err != nil {
+		t.Fatal("reader readiness", err)
+	}
+	if err := browserRecordRoleReady(ctx, writer, true); err != nil {
+		t.Fatal("writer readiness", err)
+	}
+	if browserRecordRoleReady(ctx, owner, true) == nil || browserRecordRoleReady(ctx, reader, true) == nil || browserRecordRoleReady(ctx, writer, false) == nil {
+		t.Fatal("incorrect database role accepted")
+	}
+	recordRequest := browserProfileRequest{ID: node, Generation: 1, Reservation: reservation, Fence: fence}
+	head, err := readBrowserRecordHead(ctx, reader, recordRequest, token)
+	if err != nil || head.Generation != 5 || head.ID != fifthID {
+		t.Fatal("trusted reference read failed", err)
+	}
+	recordRoot := t.TempDir()
+	if err := os.Chmod(recordRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	key := sha256.Sum256([]byte("synthetic record key fixture"))
+	staged, err := stageBrowserProfileVersion(recordRoot, key[:], head.Grant, head.Generation, []byte("synthetic record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := staged
+	bad.Digest[0] ^= 1
+	if publishVerifiedBrowserRecord(ctx, writer, recordRoot, key[:], recordRequest, token, 5, bad) == nil {
+		t.Fatal("bad ciphertext reference published")
+	}
+	if err := publishVerifiedBrowserRecord(ctx, writer, recordRoot, key[:], recordRequest, token, 5, staged); err != nil {
+		t.Fatal("verified publication failed", err)
+	}
+	current, err := readBrowserRecordHead(ctx, reader, recordRequest, token)
+	if err != nil || current != staged {
+		t.Fatal("new head not visible", err)
+	}
+	if publishVerifiedBrowserRecord(ctx, writer, recordRoot, key[:], recordRequest, token, 5, staged) == nil {
+		t.Fatal("stale publication accepted")
+	}
+	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)
 	}
