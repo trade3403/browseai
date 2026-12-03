@@ -371,6 +371,25 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	if err := recoveryHold.close(); err != nil {
 		t.Fatal(err)
 	}
+	// A failed runtime directory admission must not consume the recovery
+	// lock, change the trusted head, or create an unapproved directory.
+	if runtime, ref, err := acquireRecoveredBrowserRuntime(ctx, reader, recoveryControl, "", cleanJournal, recordRoot, journalKey[:], key[:], recordRequest, token, 8, nil); err == nil || runtime != nil || ref != (browserProfileRecordRef{}) {
+		if runtime != nil {
+			_ = runtime.close()
+		}
+		t.Fatal("unapproved runtime directory admitted")
+	}
+	afterFailure, err := readBrowserRecordHead(ctx, reader, recordRequest, token)
+	if err != nil || afterFailure != candidate {
+		t.Fatal("runtime failure changed trusted head", err)
+	}
+	recoveryHold, err = acquireRecoveredBrowserProfile(ctx, reader, recoveryControl, cleanJournal, recordRoot, journalKey[:], key[:], recordRequest, token, 8)
+	if err != nil {
+		t.Fatal("runtime failure retained exclusive lock", err)
+	}
+	if err := recoveryHold.close(); err != nil {
+		t.Fatal(err)
+	}
 	exec("UPDATE browseai.browser_nodes SET received_at=clock_timestamp() WHERE id=$1", node)
 	if err := browserNodeReady(ctx, nodeDB); err != nil {
 		t.Fatal("node role not ready", err)

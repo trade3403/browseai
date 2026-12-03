@@ -33,7 +33,10 @@ func TestBrowserRuntimeACL(t *testing.T) {
 		binary.LittleEndian.PutUint16(raw[offset+2:], perms[i])
 		id := ^uint32(0)
 		if tag == 2 {
-			id = 45001
+			// Use a mapped identity so the fixture also works in a
+			// single-UID user namespace. A named ACL entry still
+			// requires rejection, even when it names the owner.
+			id = uint32(os.Geteuid())
 		}
 		binary.LittleEndian.PutUint32(raw[offset+4:], id)
 	}
