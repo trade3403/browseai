@@ -380,6 +380,19 @@ jobs:
           trap 'rm -f "$bin"' EXIT
           go test -mod=readonly -c -o "$bin" .
           sudo env BROWSEAI_REQUIRE_UID_TEST=1 "$bin" -test.run '^TestBrowserRuntime(RealUIDIsolation|RealCgroupLifecycle)$' -test.v -test.count=1
+      - name: Provision trusted Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2
+          if ! test -x /opt/google/chrome/chrome; then
+            sudo apt-get install -y --no-install-recommends google-chrome-stable
+          fi
+          for path in /opt/google/chrome/chrome /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv; do
+            test -x "$path"
+            namei -l "$path"
+            stat -c '%a %u %g %F %n' "$path"
+          done
+          /opt/google/chrome/chrome --version
       - name: Verify real Chromium and Xvfb desktop lifecycle
         run: |
           work="$(mktemp -d "$RUNNER_TEMP/browseai-desktop.XXXXXX")"
