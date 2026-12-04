@@ -321,7 +321,8 @@ jobs:
                   location, statements, count = row.rsplit(' ', 2)
                   key = (location, int(statements))
                   value = int(count)
-                  if key[1] <= 0 or value < 0:
+                  # Go emits valid zero-statement blocks for empty bodies.
+              if key[1] < 0 or value < 0:
                       raise SystemExit('invalid coverage block')
                   blocks[key] = blocks.get(key, 0) + value
               if not blocks:
