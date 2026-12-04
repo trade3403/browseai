@@ -384,26 +384,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2
-          if ! test -x /opt/google/chrome/chrome; then
-            sudo apt-get install -y --no-install-recommends google-chrome-stable
-          fi
-          for path in /opt/google/chrome/chrome /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv; do
+          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv; do
             test -x "$path"
             namei -l "$path"
-            stat -c '%a %u %g %F %n' "$path"
           done
-          /opt/google/chrome/chrome --version
       - name: Verify real Chromium and Xvfb desktop lifecycle
         run: |
           work="$(mktemp -d "$RUNNER_TEMP/browseai-desktop.XXXXXX")"
-          trap 'rm -rf "$work"' EXIT
+          deps="$(sudo mktemp -d /var/lib/browseai-desktop-deps.XXXXXX)"
+          trap 'sudo rm -rf -- "$deps"; rm -rf -- "$work"' EXIT
+          # Never bless or execute the image's world-writable Chrome tree.
+          # Fetch a fresh official package over HTTPS into root-only storage.
+          sudo /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 --output "$deps/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          test "$(sudo dpkg-deb -f "$deps/chrome.deb" Package)" = google-chrome-stable
+          test "$(sudo dpkg-deb -f "$deps/chrome.deb" Architecture)" = amd64
+          sudo dpkg-deb -x "$deps/chrome.deb" "$deps/root"
+          sudo test -x "$deps/root/opt/google/chrome/chrome"
+          test -z "$(sudo find "$deps/root/opt" ! -type l \( ! -uid 0 -o -perm /022 \) -print -quit)"
           go test -mod=readonly -c -o "$work/controller.test" .
           sudo /usr/bin/unshare --mount --net --propagation private -- /usr/bin/bash -eu -c '
+            /usr/bin/mount --bind "$2/root/opt" /opt
+            /usr/bin/mount -o remount,bind,ro,nosuid,nodev /opt
+            namei -l /opt/google/chrome/chrome
             /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
             /usr/bin/install -d -m 1777 /tmp/.X11-unix
             /usr/sbin/ip link set lo up
             exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 BROWSEAI_REQUIRE_DESKTOP_TEST=1 "$1" -test.run "^TestBrowserRuntimeRealDesktop$" -test.v -test.count=1 -test.timeout=90s
-          ' fixture "$work/controller.test"
+          ' fixture "$work/controller.test" "$deps"
 
   web:
     runs-on: ubuntu-24.04
