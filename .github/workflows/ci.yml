@@ -300,7 +300,45 @@ jobs:
           export BROWSEAI_TEST_BROWSER_PROFILE_DSN="postgres://browseai_browser_profile_operator:ci-browser-profile-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_BROWSER_NODE_DSN="postgres://browseai_browser_node:ci-browser-node-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           cd services/controller
-          go test -mod=readonly -race -coverprofile=coverage.out -count=1 -v ./...
+          go test -mod=readonly -race -covermode=atomic -coverprofile=coverage.out -count=1 -v ./...
+          # Measure the same mandatory privileged tests already run by backend.
+          # Keep DB tests unprivileged; execute only the two synthetic fixtures as root.
+          coverage_dir="$(mktemp -d)"
+          trap 'rm -rf "$coverage_dir"' EXIT
+          go test -mod=readonly -race -covermode=atomic -cover -c -o "$coverage_dir/controller.test" .
+          sudo env BROWSEAI_REQUIRE_UID_TEST=1 "$coverage_dir/controller.test" -test.run '^TestBrowserRuntime(RealUIDIsolation|RealCgroupLifecycle)$' -test.v -test.count=1 -test.coverprofile="$coverage_dir/runtime.out"
+          # Combine actual execution counts, refusing differing source/block sets.
+          python3 - coverage.out "$coverage_dir/runtime.out" <<'PY'
+          import pathlib
+          import sys
+
+          def load(path):
+              rows = pathlib.Path(path).read_text().splitlines()
+              if not rows or rows[0] != 'mode: atomic':
+                  raise SystemExit('expected atomic coverage: ' + path)
+              blocks = {}
+              for row in rows[1:]:
+                  location, statements, count = row.rsplit(' ', 2)
+                  key = (location, int(statements))
+                  value = int(count)
+                  if key[1] <= 0 or value < 0:
+                      raise SystemExit('invalid coverage block')
+                  blocks[key] = blocks.get(key, 0) + value
+              if not blocks:
+                  raise SystemExit('empty coverage profile')
+              return blocks
+
+          regular, privileged = map(load, sys.argv[1:])
+          if regular.keys() != privileged.keys():
+              raise SystemExit('coverage source/block mismatch')
+          if not any(privileged.values()):
+              raise SystemExit('privileged tests produced no coverage')
+          combined = ['mode: atomic']
+          for (location, statements), count in sorted(regular.items()):
+              combined.append(f'{location} {statements} {count + privileged[(location, statements)]}')
+          pathlib.Path(sys.argv[1]).write_text('\n'.join(combined) + '\n')
+          print('Merged actual unprivileged and privileged coverage profiles')
+          PY
           go tool cover -func=coverage.out | tee coverage-summary.txt
           awk '/^total:/ { found=1; if (($NF+0)<75) exit 1 } END { if (!found) exit 1 }' coverage-summary.txt
   schema:
