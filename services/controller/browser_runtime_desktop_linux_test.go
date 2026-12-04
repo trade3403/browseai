@@ -58,7 +58,7 @@ func TestBrowserDesktopPlanRejectsMissingRuntime(t *testing.T) {
 }
 
 // Run only in a dedicated private mount/network namespace on Linux CI.
-// No real account, external page, CDP port or VNC service is used.
+// No real account, external page, CDP port or public VNC service is used.
 func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	if os.Getenv("BROWSEAI_REQUIRE_DESKTOP_TEST") != "1" {
 		t.Skip("requires dedicated isolated desktop fixture")
@@ -115,7 +115,7 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	if err := os.Chown(leaf, int(id.UID), int(id.GID)); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	token, err := newBrowserCredential()
 	if err != nil {
@@ -174,7 +174,7 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(25 * time.Second)
-	var lastWindow string
+	var lastWindow, desktopDisplay string
 	for {
 		select {
 		case <-scope.done:
@@ -199,6 +199,7 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		if window && renderer {
 			t.Log("BROWSER_REAL_DESKTOP_WINDOW_PASS")
 			t.Log("BROWSER_RENDERER_NAMESPACE_PASS")
+			desktopDisplay = display
 			break
 		}
 		if time.Now().After(deadline) {
@@ -210,6 +211,7 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		duplicate.close()
 		t.Fatal("desktop released profile prematurely")
 	}
+	verifyBrowserRealVNC(t, ctx, scope, credential, in, grant, token, check, desktopDisplay, leaf)
 	// Revoke the actual launch claim while a real desktop is running.
 	revoked.Store(true)
 	select {

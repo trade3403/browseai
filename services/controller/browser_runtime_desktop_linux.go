@@ -64,11 +64,12 @@ func browserDesktopPlan(runtimeRoot string, runtime *authorizedBrowserRuntime, i
 		"--disable-component-update",
 		"--disable-sync",
 		"--disable-gpu",
+		"--force-color-profile=srgb",
 		"--disable-dev-shm-usage",
 		"--enable-logging=stderr",
 		// Use the native namespace sandbox rather than the setuid helper.
 		"--disable-setuid-sandbox",
-		"data:text/html,%3Ctitle%3EBrowseAI%20desktop%20fixture%3C/title%3E%3Ch1%3EBrowseAI%3C/h1%3E",
+		"data:text/html,%3Ctitle%3EBrowseAI%20desktop%20fixture%3C/title%3E%3Cstyle%3Ehtml%2Cbody%7Bbackground%3A%231268ac%3Bcolor%3Awhite%7D%3C/style%3E%3Ch1%3EBrowseAI%3C/h1%3E",
 	}
 	return "/usr/bin/xvfb-run", args, home, nil
 }

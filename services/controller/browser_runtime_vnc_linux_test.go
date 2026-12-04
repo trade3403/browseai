@@ -1,0 +1,301 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The fixture creates a single connected socket pair inside the private
+// network namespace. The listener is closed before x11vnc starts; no VNC
+// address, port, password or command is accepted from a request.
+func browserFixtureVNCPair(ctx context.Context) (net.Conn, *os.File, error) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return nil, nil, err
+	}
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp4", listener.Addr().String())
+	if err != nil {
+		return nil, nil, err
+	}
+	peer, err := listener.AcceptTCP()
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	defer peer.Close()
+	if peer.RemoteAddr().String() != conn.LocalAddr().String() ||
+		peer.LocalAddr().String() != conn.RemoteAddr().String() {
+		conn.Close()
+		return nil, nil, errBrowserNode
+	}
+	fd, err := peer.File()
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return conn, fd, nil
+}
+
+func browserFixtureVNCHandshake(client io.ReadWriter) error {
+	if browserRFBFixtureExchange(client, nil, []byte(browserRFBVersion)) != nil ||
+		browserRFBFixtureExchange(client, []byte(browserRFBVersion), []byte{1, 1}) != nil ||
+		browserRFBFixtureExchange(client, []byte{1}, []byte{0, 0, 0, 0}) != nil ||
+		browserRFBWrite(client, []byte{1}) != nil {
+		return errBrowserNode
+	}
+	var init [24]byte
+	if _, err := io.ReadFull(client, init[:]); err != nil ||
+		binary.BigEndian.Uint16(init[:2]) != 1536 || binary.BigEndian.Uint16(init[2:4]) != 864 {
+		return errBrowserNode
+	}
+	size := binary.BigEndian.Uint32(init[20:])
+	if size > 4096 {
+		return errBrowserNode
+	}
+	if _, err := io.CopyN(io.Discard, client, int64(size)); err != nil {
+		return errBrowserNode
+	}
+	// Request 32-bit little-endian true color (B,G,R,pad) and raw rectangles.
+	pixel := []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
+	if browserRFBWrite(client, pixel) != nil ||
+		browserRFBWrite(client, []byte{2, 0, 0, 1, 0, 0, 0, 0}) != nil {
+		return errBrowserNode
+	}
+	return nil
+}
+
+// Read a bounded nonincremental 64x64 region inside the synthetic page.
+// Accept split raw rectangles, reject overlapping/out-of-region rectangles,
+// and verify a known RGB value rather than treating any bytes as a picture.
+func browserFixtureVNCFrame(client io.ReadWriter) (bool, error) {
+	const origin = 500
+	const side = 64
+	request := []byte{3, 0, 1, 244, 1, 244, 0, side, 0, side}
+	if browserRFBWrite(client, request) != nil {
+		return false, errBrowserNode
+	}
+	var header [4]byte
+	if _, err := io.ReadFull(client, header[:]); err != nil || header[0] != 0 {
+		return false, errBrowserNode
+	}
+	rectangles := int(binary.BigEndian.Uint16(header[2:]))
+	if rectangles == 0 || rectangles > 64 {
+		return false, errBrowserNode
+	}
+	var seen [side * side]bool
+	total, matching := 0, 0
+	for i := 0; i < rectangles; i++ {
+		var rect [12]byte
+		if _, err := io.ReadFull(client, rect[:]); err != nil || binary.BigEndian.Uint32(rect[8:]) != 0 {
+			return false, errBrowserNode
+		}
+		x, y := int(binary.BigEndian.Uint16(rect[:2])), int(binary.BigEndian.Uint16(rect[2:4]))
+		w, h := int(binary.BigEndian.Uint16(rect[4:6])), int(binary.BigEndian.Uint16(rect[6:8]))
+		if x < origin || y < origin || w == 0 || h == 0 || x+w > origin+side || y+h > origin+side {
+			return false, errBrowserNode
+		}
+		pixels := make([]byte, w*h*4)
+		if _, err := io.ReadFull(client, pixels); err != nil {
+			return false, errBrowserNode
+		}
+		for row := 0; row < h; row++ {
+			for col := 0; col < w; col++ {
+				index := (y-origin+row)*side + x - origin + col
+				if seen[index] {
+					return false, errBrowserNode
+				}
+				seen[index] = true
+				total++
+				offset := (row*w + col) * 4
+				if pixels[offset] == 0xac && pixels[offset+1] == 0x68 && pixels[offset+2] == 0x12 {
+					matching++
+				}
+			}
+		}
+	}
+	return total == side*side && matching*100 >= 90*side*side, nil
+}
+
+// Mandatory real integration fixture, never a production VNC launcher.
+// The display has already been verified against the owned desktop scope.
+// x11vnc runs under the same isolated UID and cgroup as the browser. Its
+// inetd mode consumes the connected socket only; the outer gate authenticates
+// viewers. No screen capture or input is written to disk.
+func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, in browserProfileRequest, grant browserProfileGrant, nodeToken string, check browserProfileChecker, display, leaf string) {
+	t.Helper()
+	if os.Geteuid() != 0 || os.Getenv("BROWSEAI_REQUIRE_DESKTOP_TEST") != "1" ||
+		!browserDesktopEnvironmentReady() || !trustedBrowserProgram("/usr/bin/x11vnc") ||
+		!trustedBrowserProgram("/usr/bin/setpriv") || credential == nil {
+		t.Fatal("isolated trusted VNC fixture required")
+	}
+	run, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	target := browserViewTarget{Claim: in, Grant: grant}
+	sessions := &browserViewFixtureSessions{users: make(map[sessionDigest]principal)}
+	service := sessionService{store: sessions}
+	token, err := service.issueVerified(run, principal{tenantID: grant.Tenant, userID: "00000000-0000-4000-8000-000000008788", role: roleUser})
+	if err != nil {
+		t.Fatal("fixture session admission failed", err)
+	}
+	gate, err := newBrowserViewGate(target, sessions, func(ctx context.Context, _ principal, got browserViewTarget, control bool) error {
+		if control || got != target {
+			return errBrowserNode
+		}
+		current, err := check(ctx, in, nodeToken)
+		if err != nil || current != grant {
+			return errBrowserNode
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal("fixture view gate failed", err)
+	}
+	defer gate.stop()
+	backend, fd, err := browserFixtureVNCPair(run)
+	if err != nil {
+		t.Fatal("private VNC connection failed", err)
+	}
+	defer backend.Close()
+	defer fd.Close()
+
+	var diagnostics browserDesktopFixtureLog
+	cmd := exec.CommandContext(run, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
+		"/usr/bin/x11vnc", "-inetd", "-q", "-nopw", "-norc", "-safer", "-nocmds", "-viewonly",
+		"-nosel", "-nobell", "-nocursor", "-noshm", "-noxdamage", "-rfbversion", "3.8",
+		"-display", display, "-auth", filepath.Join(leaf, "Xauthority"))
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = fd, fd, &diagnostics
+	cmd.WaitDelay = 2 * time.Second
+
+	scope.mu.Lock()
+	if scope.dir == nil || scope.stopConfirmed || !scope.supervised || scope.runtime == nil || scope.runtime.hold == nil ||
+		scope.runtime.grant != grant || run.Err() != nil {
+		scope.mu.Unlock()
+		t.Fatal("desktop scope not live")
+	}
+	select {
+	case <-scope.done:
+		scope.mu.Unlock()
+		t.Fatal("desktop exited before VNC launch")
+	default:
+	}
+	current, err := check(run, in, nodeToken)
+	if err != nil || current != grant || run.Err() != nil {
+		scope.mu.Unlock()
+		t.Fatal("VNC launch claim lost")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential, UseCgroupFD: true, CgroupFD: int(scope.dir.Fd())}
+	err = cmd.Start()
+	scope.mu.Unlock()
+	if err != nil {
+		t.Fatal("contained VNC launch failed", err)
+	}
+	_ = fd.Close()
+	processDone := make(chan struct{})
+	var processErr error
+	go func() {
+		processErr = cmd.Wait()
+		close(processDone)
+	}()
+	defer func() {
+		cancel()
+		_ = backend.Close()
+		<-processDone
+	}()
+
+	client, front := net.Pipe()
+	defer client.Close()
+	relayDone := make(chan struct{})
+	go func() {
+		_ = relayBrowserRFB(run, gate, token, front, backend)
+		close(relayDone)
+	}()
+	defer func() {
+		cancel()
+		_ = client.Close()
+		_ = backend.Close()
+		<-relayDone
+	}()
+	if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if browserFixtureVNCHandshake(client) != nil {
+		t.Fatalf("real VNC handshake failed: stderr=%q", diagnostics.String())
+	}
+	// Verify the actual executable and kernel security attributes after exec.
+	proc := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid))
+	trusted, err := os.Stat("/usr/bin/x11vnc")
+	actual, actualErr := os.Stat(filepath.Join(proc, "exe"))
+	status, statusErr := os.ReadFile(filepath.Join(proc, "status"))
+	if err != nil || actualErr != nil || !os.SameFile(trusted, actual) || statusErr != nil {
+		t.Fatal("cannot identify real VNC process")
+	}
+	for _, expected := range []string{
+		fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d", credential.Uid, credential.Uid, credential.Uid, credential.Uid),
+		fmt.Sprintf("Gid:\t%d\t%d\t%d\t%d", credential.Gid, credential.Gid, credential.Gid, credential.Gid),
+		"NoNewPrivs:\t1", "CapEff:\t0000000000000000",
+	} {
+		if !strings.Contains(string(status), expected) {
+			t.Fatal("VNC process security check failed:", expected)
+		}
+	}
+	cgroup, err := os.ReadFile(filepath.Join(proc, "cgroup"))
+	if err != nil || !strings.HasSuffix(string(cgroup), "/"+scope.name+"\n") {
+		t.Fatal("VNC process escaped its owned browser scope")
+	}
+	matched := false
+	for attempt := 0; attempt < 6 && !matched; attempt++ {
+		matched, err = browserFixtureVNCFrame(client)
+		if err != nil {
+			t.Fatal("real VNC framebuffer decode failed", err)
+		}
+		if !matched {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if !matched {
+		t.Fatal("VNC framebuffer did not contain the synthetic Chrome page")
+	}
+	t.Log("BROWSER_REAL_VNC_PIXELS_PASS")
+	if err := client.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.logout(run, token); err != nil {
+		t.Fatal("fixture viewer logout failed", err)
+	}
+	var extra [1]byte
+	if n, err := client.Read(extra[:]); n != 0 || err != io.EOF {
+		t.Fatal("real VNC relay survived viewer revocation", err)
+	}
+	select {
+	case <-relayDone:
+	case <-run.Done():
+		t.Fatal("real VNC relay did not drain")
+	}
+	select {
+	case <-processDone:
+		if processErr != nil {
+			t.Fatalf("VNC process did not exit normally: %v stderr=%q", processErr, diagnostics.String())
+		}
+	case <-run.Done():
+		t.Fatal("VNC process did not exit after viewer revocation")
+	}
+	t.Log("BROWSER_REAL_VNC_REVOCATION_PASS")
+}

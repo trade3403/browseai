@@ -383,12 +383,12 @@ jobs:
       - name: Provision trusted Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2
-          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv; do
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2 x11vnc
+          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv /usr/bin/x11vnc; do
             test -x "$path"
             namei -l "$path"
           done
-      - name: Verify real Chromium and Xvfb desktop lifecycle
+      - name: Verify real Chromium, Xvfb and read-only VNC desktop lifecycle
         run: |
           work="$(mktemp -d "$RUNNER_TEMP/browseai-desktop.XXXXXX")"
           deps="$(sudo mktemp -d /var/lib/browseai-desktop-deps.XXXXXX)"
