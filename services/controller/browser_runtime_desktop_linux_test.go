@@ -209,11 +209,44 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	t.Log("BROWSER_REAL_DESKTOP_LIFECYCLE_PASS")
 }
 
+// Chrome can rewrite argv[0] to a space-separated process title. Check the
+// exact role token in either representation, and authenticate the executable
+// separately using the kernel's /proc/PID/exe identity.
+func browserFixtureRendererRole(cmdline []byte) bool {
+	for _, arg := range strings.Fields(strings.ReplaceAll(string(cmdline), "\x00", " ")) {
+		if arg == "--type=renderer" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestBrowserFixtureRendererRole(t *testing.T) {
+	for _, fixture := range []struct {
+		cmdline string
+		want    bool
+	}{
+		{"/opt/google/chrome/chrome\x00--type=renderer\x00", true},
+		{"/opt/google/chrome/chrome --type=renderer --user-data-dir=/var/lib/fixture/chrome-profile\x00", true},
+		{"/opt/google/chrome/chrome\x00--type=renderer-helper\x00", false},
+		{"/opt/google/chrome/chrome --type=gpu-process\x00", false},
+		{"", false},
+	} {
+		if browserFixtureRendererRole([]byte(fixture.cmdline)) != fixture.want {
+			t.Fatal("incorrect renderer role classification")
+		}
+	}
+}
+
 func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string, bool, string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(scopePath, "cgroup.procs"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	chrome, err := os.Stat(browserDesktopChrome)
+	if err != nil {
+		t.Fatal("cannot identify trusted Chrome executable", err)
 	}
 	display, renderer := "", false
 	var processes []string
@@ -230,8 +263,10 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 		if len(args) == 0 {
 			continue
 		}
-		if len(processes) < 32 {
-			processes = append(processes, filepath.Base(args[0]))
+		// Do not log rewritten argv[0], which can contain the whole command.
+		exe, exeErr := os.Readlink(filepath.Join(proc, "exe"))
+		if len(processes) < 32 && exeErr == nil {
+			processes = append(processes, filepath.Base(exe))
 		}
 		if filepath.Base(args[0]) == "Xvfb" {
 			var noTCP, auth bool
@@ -250,7 +285,14 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 				t.Fatal("Xvfb is missing TCP denial or Xauthority")
 			}
 		}
-		if filepath.Base(args[0]) != "chrome" || !strings.Contains(string(cmdline), "--type=renderer\x00") {
+		if !browserFixtureRendererRole(cmdline) {
+			continue
+		}
+		actual, err := os.Stat(filepath.Join(proc, "exe"))
+		if err != nil || !os.SameFile(chrome, actual) {
+			if len(processes) < 32 {
+				processes = append(processes, "renderer executable identity unavailable")
+			}
 			continue
 		}
 		status, err := os.ReadFile(filepath.Join(proc, "status"))
