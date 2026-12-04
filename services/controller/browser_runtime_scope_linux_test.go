@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,5 +83,17 @@ func TestBrowserRuntimeScopeRejectsNonCgroup(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(root, "cgroup.kill"))
 	if err != nil || string(raw) != "sentinel" || runtime.hold != hold {
 		t.Fatal("rejected scope changed control or runtime")
+	}
+}
+
+func TestBrowserRuntimeStopSealsAdmissionOnCancellation(t *testing.T) {
+	s := &browserRuntimeScope{monitor: func(context.Context) error { return nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if s.stop(ctx) == nil || !s.started || s.monitor != nil || s.stopConfirmed {
+		t.Fatal("cancelled stop left admission open or claimed confirmation")
+	}
+	if _, err := s.beginSupervision(context.Background()); err == nil {
+		t.Fatal("unlaunched scope accepted a supervisor")
 	}
 }

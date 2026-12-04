@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -121,8 +122,9 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := browserProfileRequest{ID: grant.Tenant, Reservation: grant.Profile, Generation: 1, Fence: 1}
+	var revoked atomic.Bool
 	check := func(_ context.Context, got browserProfileRequest, credential string) (browserProfileGrant, error) {
-		if got != in || credential != token {
+		if revoked.Load() || got != in || credential != token {
 			return browserProfileGrant{}, errBrowserNode
 		}
 		return grant, nil
@@ -146,8 +148,21 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		}
 	}()
 	var diagnostics browserDesktopFixtureLog
-	if err := scope.startDesktopPreview(ctx, in, token, check, identities, runtimeRoot, &diagnostics); err != nil {
-		t.Fatal("desktop launch rejected", err)
+	outcomes, err := scope.startManagedDesktopPreview(ctx, in, token, check, identities, runtimeRoot, &diagnostics)
+	if err != nil {
+		t.Fatal("managed desktop launch rejected", err)
+	}
+	joined := false
+	defer func() {
+		cancel()
+		if !joined {
+			if outcome := <-outcomes; outcome.Err != nil {
+				t.Error("managed desktop cleanup failed", outcome.Err)
+			}
+		}
+	}()
+	if _, err := scope.beginSupervision(ctx); err == nil {
+		t.Fatal("duplicate supervisor accepted")
 	}
 	if err := scope.startDesktopPreview(ctx, in, token, check, identities, runtimeRoot, nil); err == nil {
 		t.Fatal("duplicate desktop launch accepted")
@@ -195,8 +210,20 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		duplicate.close()
 		t.Fatal("desktop released profile prematurely")
 	}
+	// Revoke the actual launch claim while a real desktop is running.
+	revoked.Store(true)
+	select {
+	case outcome := <-outcomes:
+		joined = true
+		if outcome.Reason != browserRuntimeClaimLost || outcome.Err != nil {
+			t.Fatalf("desktop revocation teardown failed: %+v", outcome)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("desktop supervisor did not finish after revocation")
+	}
+	t.Log("BROWSER_REAL_DESKTOP_REVOCATION_PASS")
 	if err := scope.stop(ctx); err != nil {
-		t.Fatal("desktop stop not confirmed", err)
+		t.Fatal("confirmed stop is not idempotent", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, scope.name)); !os.IsNotExist(err) {
 		t.Fatal("desktop scope survived teardown", err)

@@ -16,13 +16,16 @@ import (
 // must not be manipulated by another controller. This does not launch a
 // process or authorize moving processes into the scope.
 type browserRuntimeScope struct {
-	mu      sync.Mutex
-	parent  *os.File
-	dir     *os.File
-	name    string
-	runtime *authorizedBrowserRuntime
-	started bool
-	done    chan struct{}
+	mu            sync.Mutex
+	parent        *os.File
+	dir           *os.File
+	name          string
+	runtime       *authorizedBrowserRuntime
+	started       bool
+	done          chan struct{}
+	monitor       func(context.Context) error
+	supervised    bool
+	stopConfirmed bool
 }
 
 func browserScopeDirectory(fd int) bool {
@@ -121,10 +124,16 @@ func (s *browserRuntimeScope) stop(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Seal admission even when this stop attempt fails or is cancelled.
+	s.started = true
+	s.monitor = nil
+	if s.stopConfirmed {
+		return nil
+	}
 	if s.runtime == nil || s.runtime.hold == nil || s.parent == nil || s.dir == nil || ctx.Err() != nil {
 		return errBrowserNode
 	}
-	return finishBrowserRuntimeStop(s.runtime, func() error {
+	err := finishBrowserRuntimeStop(s.runtime, func() error {
 		f, err := openBrowserScopeControl(s.dir, "cgroup.kill", unix.O_WRONLY)
 		if err != nil {
 			return errBrowserNode
@@ -167,6 +176,10 @@ func (s *browserRuntimeScope) stop(ctx context.Context) error {
 		s.dir, s.parent = nil, nil
 		return nil
 	})
+	if err == nil {
+		s.stopConfirmed = true
+	}
+	return err
 }
 
 // Private sequencing seam: only the owned scope's successful removal may

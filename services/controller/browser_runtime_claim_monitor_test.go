@@ -59,3 +59,21 @@ func TestBrowserRuntimeClaimMonitor(t *testing.T) {
 		t.Fatal("cancelled or invalid monitor contacted checker")
 	}
 }
+
+func TestBrowserRuntimeCheckDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	release := make(chan struct{})
+	defer close(release)
+	check := func(context.Context, browserProfileRequest, string) (browserProfileGrant, error) {
+		<-release
+		return browserProfileGrant{}, nil
+	}
+	start := time.Now()
+	if boundedBrowserRuntimeCheck(ctx, browserProfileRequest{}, "", browserProfileGrant{}, check) {
+		t.Fatal("noncooperative check passed after deadline")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("checker blocked the deadline")
+	}
+}

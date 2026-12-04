@@ -150,6 +150,59 @@ func TestBrowserRuntimeRealCgroupLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal("profile lock not released after confirmed stop", err)
 	}
-	defer again.close()
+	if err := again.close(); err != nil {
+		t.Fatal(err)
+	}
 	t.Log("BROWSER_REAL_CGROUP_LIFECYCLE_PASS")
+
+	// The leader exits while its child is still alive. The supervisor must
+	// kill the surviving child, remove the scope and only then unlock.
+	runtime, err = acquireAuthorizedBrowserRuntime(ctx, control, runtimeRoot, in, token, check, identities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err = newBrowserRuntimeScope(parent, runtime)
+	if err != nil {
+		runtime.close()
+		t.Fatal(err)
+	}
+	if err := scope.startTrustedChild(ctx, in, token, check, identities, "/usr/bin/dash", []string{"-c", "/usr/bin/sleep 60 & exit 0"}); err != nil {
+		t.Fatal("leader exit fixture launch failed", err)
+	}
+	select {
+	case <-scope.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fixture leader did not exit")
+	}
+	if populated, err := readBrowserCgroupPopulated(scope.dir); err != nil || !populated {
+		t.Fatal("fixture did not leave a surviving child", err)
+	}
+	if duplicate, err := acquireBrowserProfile(control, grant.Tenant, grant.Profile); err == nil {
+		duplicate.close()
+		t.Fatal("leader exit released profile while child survived")
+	}
+	outcomes, err := scope.beginSupervision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outcome := <-outcomes:
+		if outcome.Reason != browserRuntimeLeaderExit || outcome.Err != nil {
+			t.Fatalf("leader exit cleanup failed: %+v", outcome)
+		}
+	case <-time.After(15 * time.Second):
+		// Join the supervisor before fixture cleanup touches scope state.
+		cancel()
+		<-outcomes
+		t.Fatal("leader exit cleanup timed out")
+	}
+	if _, err := os.Stat(filepath.Join(root, scope.name)); !os.IsNotExist(err) {
+		t.Fatal("orphan scope survived teardown", err)
+	}
+	again, err = acquireBrowserProfile(control, grant.Tenant, grant.Profile)
+	if err != nil {
+		t.Fatal("orphan cleanup did not release profile lock", err)
+	}
+	defer again.close()
+	t.Log("BROWSER_REAL_RUNTIME_LEADER_EXIT_PASS")
 }
