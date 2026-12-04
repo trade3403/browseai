@@ -340,7 +340,7 @@ jobs:
           bin="$(mktemp /tmp/browseai-isolation.XXXXXX)"
           trap 'rm -f "$bin"' EXIT
           go test -mod=readonly -c -o "$bin" .
-          sudo env BROWSEAI_REQUIRE_UID_TEST=1 "$bin" -test.run '^TestBrowserRuntimeRealUIDIsolation$' -test.v -test.count=1
+          sudo env BROWSEAI_REQUIRE_UID_TEST=1 "$bin" -test.run '^TestBrowserRuntime(RealUIDIsolation|RealCgroupLifecycle)$' -test.v -test.count=1
 
   web:
     runs-on: ubuntu-24.04

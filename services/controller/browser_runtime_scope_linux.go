@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,6 +21,8 @@ type browserRuntimeScope struct {
 	dir     *os.File
 	name    string
 	runtime *authorizedBrowserRuntime
+	started bool
+	done    chan struct{}
 }
 
 func browserScopeDirectory(fd int) bool {
@@ -132,6 +135,20 @@ func (s *browserRuntimeScope) stop(ctx context.Context) error {
 			return errBrowserNode
 		}
 		if waitBrowserCgroupEmpty(ctx, s.dir) != nil || ctx.Err() != nil {
+			return errBrowserNode
+		}
+		if s.done != nil {
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-s.done:
+			case <-ctx.Done():
+				return errBrowserNode
+			case <-timer.C:
+				return errBrowserNode
+			}
+		}
+		if ctx.Err() != nil {
 			return errBrowserNode
 		}
 		var opened, named unix.Stat_t
