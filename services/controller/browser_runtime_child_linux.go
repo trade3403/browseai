@@ -40,8 +40,15 @@ func trustedBrowserProgram(path string) bool {
 // Kernel clone3 places the process into the cgroup before userspace executes;
 // do not fall back to starting outside and migrating the PID afterwards.
 func (s *browserRuntimeScope) startTrustedChild(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, program string, args []string) error {
-	if s == nil || ctx == nil || check == nil || !validBrowserProfileRequest(in) ||
-		!trustedBrowserProgram(program) || !trustedBrowserProgram("/usr/bin/setpriv") {
+	return s.startPreparedChild(ctx, in, token, check, identities, func(*authorizedBrowserRuntime) (string, []string, string, error) {
+		return program, args, "/nonexistent", nil
+	})
+}
+
+// Resolve the launch plan while holding the same mutex as scope teardown.
+func (s *browserRuntimeScope) startPreparedChild(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, prepare func(*authorizedBrowserRuntime) (string, []string, string, error)) error {
+	if s == nil || ctx == nil || check == nil || prepare == nil || !validBrowserProfileRequest(in) ||
+		!trustedBrowserProgram("/usr/bin/setpriv") {
 		return errBrowserNode
 	}
 	if _, err := browserCredentialDigest(token); err != nil {
@@ -74,11 +81,15 @@ func (s *browserRuntimeScope) startTrustedChild(ctx context.Context, in browserP
 	if err != nil || grant != s.runtime.grant || ctx.Err() != nil {
 		return errBrowserNode
 	}
+	program, args, home, err := prepare(s.runtime)
+	if err != nil || !trustedBrowserProgram(program) || ctx.Err() != nil {
+		return errBrowserNode
+	}
 	s.started = true
 	command := append([]string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", program}, args...)
 	cmd := exec.Command("/usr/bin/setpriv", command...)
 	cmd.Dir = "/"
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=/nonexistent"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + home}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Credential:  credential,
 		UseCgroupFD: true,

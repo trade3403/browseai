@@ -1,0 +1,87 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net"
+	"path/filepath"
+
+	"golang.org/x/sys/unix"
+)
+
+const browserDesktopTitle = "BrowseAI desktop fixture"
+const browserDesktopChrome = "/opt/google/chrome/chrome"
+
+// The initial desktop launcher is restricted to an empty synthetic profile
+// and a fixed local data URL. It is not a production login or navigation API.
+// Its caller must supply an isolated mount/network namespace and a trusted
+// cgroup delegation. The additional gates reject ordinary host environments.
+func browserDesktopEnvironmentReady() bool {
+	interfaces, err := net.Interfaces()
+	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 {
+		return false
+	}
+	var fs unix.Statfs_t
+	var st unix.Stat_t
+	return unix.Statfs("/tmp", &fs) == nil && fs.Type == unix.TMPFS_MAGIC &&
+		unix.Lstat("/tmp", &st) == nil && st.Uid == 0 &&
+		st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&07777 == 01777
+}
+
+func browserDesktopPlan(runtimeRoot string, runtime *authorizedBrowserRuntime, identities *browserRuntimeMap) (string, []string, string, error) {
+	if runtime == nil || runtime.dir == nil || runtime.hold == nil {
+		return "", nil, "", errBrowserNode
+	}
+	// Reopen only through the existing trusted traversal and bind the path
+	// to the exact descriptor retained by runtime admission.
+	f, err := openBrowserRuntimeDir(runtimeRoot, runtime.grant, identities)
+	if err != nil {
+		return "", nil, "", errBrowserNode
+	}
+	defer f.Close()
+	var held, reopened unix.Stat_t
+	if unix.Fstat(int(runtime.dir.Fd()), &held) != nil ||
+		unix.Fstat(int(f.Fd()), &reopened) != nil ||
+		held.Dev != reopened.Dev || held.Ino != reopened.Ino {
+		return "", nil, "", errBrowserNode
+	}
+	// Do not open a pre-existing Chrome profile or user-provided Xauthority.
+	if _, err := f.Readdirnames(1); err != io.EOF {
+		return "", nil, "", errBrowserNode
+	}
+	home := filepath.Join(runtimeRoot, runtime.grant.Tenant, runtime.grant.Profile)
+	args := []string{
+		"--auto-servernum",
+		"--auth-file=" + filepath.Join(home, "Xauthority"),
+		"--server-args=-screen 0 1536x864x24 -nolisten tcp -noreset",
+		browserDesktopChrome,
+		"--user-data-dir=" + filepath.Join(home, "chrome-profile"),
+		"--ozone-platform=x11",
+		"--window-size=1280,720",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-gpu",
+		"--disable-dev-shm-usage",
+		// Use the native namespace sandbox rather than the setuid helper.
+		"--disable-setuid-sandbox",
+		"data:text/html,%3Ctitle%3EBrowseAI%20desktop%20fixture%3C/title%3E%3Ch1%3EBrowseAI%3C/h1%3E",
+	}
+	return "/usr/bin/xvfb-run", args, home, nil
+}
+
+func (s *browserRuntimeScope) startDesktopPreview(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, runtimeRoot string) error {
+	if !browserDesktopEnvironmentReady() {
+		return errBrowserNode
+	}
+	for _, path := range []string{browserDesktopChrome, "/usr/bin/Xvfb", "/usr/bin/xauth", "/usr/bin/xvfb-run"} {
+		if !trustedBrowserProgram(path) {
+			return errBrowserNode
+		}
+	}
+	return s.startPreparedChild(ctx, in, token, check, identities, func(runtime *authorizedBrowserRuntime) (string, []string, string, error) {
+		return browserDesktopPlan(runtimeRoot, runtime, identities)
+	})
+}
