@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -40,13 +42,13 @@ func trustedBrowserProgram(path string) bool {
 // Kernel clone3 places the process into the cgroup before userspace executes;
 // do not fall back to starting outside and migrating the PID afterwards.
 func (s *browserRuntimeScope) startTrustedChild(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, program string, args []string) error {
-	return s.startPreparedChild(ctx, in, token, check, identities, func(*authorizedBrowserRuntime) (string, []string, string, error) {
+	return s.startPreparedChild(ctx, in, token, check, identities, nil, func(*authorizedBrowserRuntime) (string, []string, string, error) {
 		return program, args, "/nonexistent", nil
 	})
 }
 
 // Resolve the launch plan while holding the same mutex as scope teardown.
-func (s *browserRuntimeScope) startPreparedChild(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, prepare func(*authorizedBrowserRuntime) (string, []string, string, error)) error {
+func (s *browserRuntimeScope) startPreparedChild(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, diagnostics io.Writer, prepare func(*authorizedBrowserRuntime) (string, []string, string, error)) error {
 	if s == nil || ctx == nil || check == nil || prepare == nil || !validBrowserProfileRequest(in) ||
 		!trustedBrowserProgram("/usr/bin/setpriv") {
 		return errBrowserNode
@@ -89,6 +91,10 @@ func (s *browserRuntimeScope) startPreparedChild(ctx context.Context, in browser
 	command := append([]string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", program}, args...)
 	cmd := exec.Command("/usr/bin/setpriv", command...)
 	cmd.Dir = "/"
+	if diagnostics != nil {
+		cmd.Stderr = diagnostics
+		cmd.WaitDelay = 2 * time.Second
+	}
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + home}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Credential:  credential,

@@ -1,15 +1,54 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// Capture only a bounded amount of stderr from the synthetic CI fixture.
+// Never enable this for real user profiles or persist its contents.
+type browserDesktopFixtureLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *browserDesktopFixtureLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if remaining := 16384 - l.buf.Len(); remaining > 0 {
+		if remaining > len(p) {
+			remaining = len(p)
+		}
+		_, _ = l.buf.Write(p[:remaining])
+	}
+	return len(p), nil
+}
+
+func (l *browserDesktopFixtureLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func TestBrowserDesktopFixtureLogBound(t *testing.T) {
+	var l browserDesktopFixtureLog
+	p := bytes.Repeat([]byte("x"), 20000)
+	if n, err := l.Write(p); err != nil || n != len(p) || len(l.String()) != 16384 {
+		t.Fatal("fixture diagnostic log is not bounded")
+	}
+	if n, err := l.Write([]byte("tail")); err != nil || n != 4 || len(l.String()) != 16384 {
+		t.Fatal("fixture diagnostic log grew after limit")
+	}
+}
 
 func TestBrowserDesktopPlanRejectsMissingRuntime(t *testing.T) {
 	if program, args, home, err := browserDesktopPlan("/var/lib", nil, nil); err == nil || program != "" || args != nil || home != "" {
@@ -106,35 +145,49 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 			}
 		}
 	}()
-	if err := scope.startDesktopPreview(ctx, in, token, check, identities, runtimeRoot); err != nil {
+	var diagnostics browserDesktopFixtureLog
+	if err := scope.startDesktopPreview(ctx, in, token, check, identities, runtimeRoot, &diagnostics); err != nil {
 		t.Fatal("desktop launch rejected", err)
 	}
-	if err := scope.startDesktopPreview(ctx, in, token, check, identities, runtimeRoot); err == nil {
+	if err := scope.startDesktopPreview(ctx, in, token, check, identities, runtimeRoot, nil); err == nil {
 		t.Fatal("duplicate desktop launch accepted")
 	}
-	// Wait for both the actual X11 window and a namespace-sandboxed renderer.
+	// Probe each readiness signal independently. The X11 probe must also
+	// run without root privileges: its server is owned by the fixture UID.
+	credential, err := browserRuntimeCredential(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(25 * time.Second)
+	var lastWindow string
 	for {
 		select {
 		case <-scope.done:
-			t.Fatal("desktop leader exited before readiness")
+			t.Fatalf("desktop leader exited before readiness; stderr=%q", diagnostics.String())
 		default:
 		}
-		display, renderer := inspectBrowserDesktopFixture(t, filepath.Join(root, scope.name), leaf)
-		if display != "" && renderer {
+		display, renderer, processes := inspectBrowserDesktopFixture(t, filepath.Join(root, scope.name), leaf)
+		window := false
+		if display != "" {
 			probeCtx, stop := context.WithTimeout(ctx, time.Second)
-			cmd := exec.CommandContext(probeCtx, "/usr/bin/xwininfo", "-root", "-tree")
+			cmd := exec.CommandContext(probeCtx, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/xwininfo", "-root", "-tree")
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
-			raw, err := cmd.Output()
+			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
+			raw, err := cmd.CombinedOutput()
 			stop()
-			if err == nil && strings.Contains(string(raw), browserDesktopTitle) {
-				t.Log("BROWSER_REAL_DESKTOP_WINDOW_PASS")
-				t.Log("BROWSER_RENDERER_NAMESPACE_PASS")
-				break
+			window = err == nil && strings.Contains(string(raw), browserDesktopTitle)
+			if len(raw) > 2048 {
+				raw = raw[:2048]
 			}
+			lastWindow = string(raw)
+		}
+		if window && renderer {
+			t.Log("BROWSER_REAL_DESKTOP_WINDOW_PASS")
+			t.Log("BROWSER_RENDERER_NAMESPACE_PASS")
+			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("X11 window or namespace renderer was not ready")
+			t.Fatalf("desktop readiness failed: display=%q window=%t sandbox_renderer=%t processes=%s x11=%q stderr=%q", display, window, renderer, processes, lastWindow, diagnostics.String())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -156,13 +209,14 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	t.Log("BROWSER_REAL_DESKTOP_LIFECYCLE_PASS")
 }
 
-func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string, bool) {
+func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string, bool, string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(scopePath, "cgroup.procs"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	display, renderer := "", false
+	var processes []string
 	for _, pid := range strings.Fields(string(raw)) {
 		if n, err := strconv.Atoi(pid); err != nil || n < 2 {
 			t.Fatal("unexpected process identifier")
@@ -175,6 +229,9 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 		args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
 		if len(args) == 0 {
 			continue
+		}
+		if len(processes) < 32 {
+			processes = append(processes, filepath.Base(args[0]))
 		}
 		if filepath.Base(args[0]) == "Xvfb" {
 			var noTCP, auth bool
@@ -201,10 +258,17 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 			continue
 		}
 		nested := false
+		var security []string
 		for _, line := range strings.Split(string(status), "\n") {
+			if strings.HasPrefix(line, "NSpid:") || strings.HasPrefix(line, "Uid:") || strings.HasPrefix(line, "Seccomp:") || strings.HasPrefix(line, "NoNewPrivs:") || strings.HasPrefix(line, "CapEff:") {
+				security = append(security, line)
+			}
 			if strings.HasPrefix(line, "NSpid:") && len(strings.Fields(line)) >= 3 {
 				nested = true
 			}
+		}
+		if len(processes) < 32 {
+			processes = append(processes, "renderer:"+strings.Join(security, " "))
 		}
 		if nested && strings.Contains(string(status), "Seccomp:\t2") &&
 			strings.Contains(string(status), "NoNewPrivs:\t1") &&
@@ -213,5 +277,5 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 			renderer = true
 		}
 	}
-	return display, renderer
+	return display, renderer, strings.Join(processes, "; ")
 }

@@ -65,6 +65,7 @@ func browserDesktopPlan(runtimeRoot string, runtime *authorizedBrowserRuntime, i
 		"--disable-sync",
 		"--disable-gpu",
 		"--disable-dev-shm-usage",
+		"--enable-logging=stderr",
 		// Use the native namespace sandbox rather than the setuid helper.
 		"--disable-setuid-sandbox",
 		"data:text/html,%3Ctitle%3EBrowseAI%20desktop%20fixture%3C/title%3E%3Ch1%3EBrowseAI%3C/h1%3E",
@@ -72,7 +73,7 @@ func browserDesktopPlan(runtimeRoot string, runtime *authorizedBrowserRuntime, i
 	return "/usr/bin/xvfb-run", args, home, nil
 }
 
-func (s *browserRuntimeScope) startDesktopPreview(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, runtimeRoot string) error {
+func (s *browserRuntimeScope) startDesktopPreview(ctx context.Context, in browserProfileRequest, token string, check browserProfileChecker, identities *browserRuntimeMap, runtimeRoot string, diagnostics io.Writer) error {
 	if !browserDesktopEnvironmentReady() {
 		return errBrowserNode
 	}
@@ -81,7 +82,7 @@ func (s *browserRuntimeScope) startDesktopPreview(ctx context.Context, in browse
 			return errBrowserNode
 		}
 	}
-	return s.startPreparedChild(ctx, in, token, check, identities, func(runtime *authorizedBrowserRuntime) (string, []string, string, error) {
+	return s.startPreparedChild(ctx, in, token, check, identities, diagnostics, func(runtime *authorizedBrowserRuntime) (string, []string, string, error) {
 		return browserDesktopPlan(runtimeRoot, runtime, identities)
 	})
 }
