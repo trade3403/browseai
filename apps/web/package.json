@@ -13,6 +13,7 @@
     "visual": "playwright test --project=visual"
   },
   "dependencies": {
+    "@novnc/novnc": "1.7.0",
     "vue": "3.5.13",
     "lucide-vue-next": "0.468.0"
   },
