@@ -9,6 +9,7 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint src --max-warnings 0",
     "test:ci": "node --experimental-strip-types --test tests/state.test.ts",
+    "pree2e": "npm run build",
     "e2e": "playwright test",
     "visual": "playwright test --project=visual"
   },

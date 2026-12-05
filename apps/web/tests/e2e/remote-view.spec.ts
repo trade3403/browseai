@@ -1,34 +1,50 @@
 import { test, expect } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
-test('remote viewer rejects insecure or parameterized addresses', async ({page, request}) => {
+const fixtureOrigin = 'https://browseai-fixture.invalid'
+const dist = fileURLToPath(new URL('../../dist/', import.meta.url))
+
+// Serve the real production bundle without the Vite development server's
+// HMR WebSocket, dependency optimization, or cross-origin rewrites.
+// No request can select a file outside the fixed build directory.
+async function serveViewerFixture(page: Page) {
+  await page.route(/^https?:\/\/browseai-fixture\.invalid\//, async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/browser/view' || path === '/') {
+      await route.fulfill({path: join(dist, 'index.html'), contentType: 'text/html'})
+    } else if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css)$/.test(path) && !path.includes('..')) {
+      await route.fulfill({path: join(dist, path.slice(1)), contentType: path.endsWith('.js') ? 'text/javascript' : 'text/css'})
+    } else {
+      await route.fulfill({status: 404})
+    }
+  })
+}
+
+test('remote viewer rejects insecure or parameterized addresses', async ({page}) => {
+  await serveViewerFixture(page)
   const attempts: string[] = []
   await page.routeWebSocket('**/browser/view/ws', ws => {
     attempts.push(ws.url())
     void ws.close()
   })
-  await page.goto('/browser/view')
+  await page.goto('http://browseai-fixture.invalid/browser/view')
   await expect(page.getByRole('heading', {name: '远程浏览器 · noVNC'})).toBeVisible()
   await expect(page.getByRole('button', {name: '连接远程画面'})).toBeDisabled()
   await expect(page.getByRole('button', {name: '人工接管'})).toBeDisabled()
   await expect(page.getByRole('alert')).toContainText('HTTPS')
-  await page.route('https://browseai-fixture.invalid/**', async route => {
-    const url = new URL(route.request().url())
-    await route.fulfill({response: await request.get('http://127.0.0.1:5173' + url.pathname + url.search)})
-  })
   await page.goto('https://browseai-fixture.invalid/browser/view?host=untrusted.invalid')
   await expect(page.getByRole('button', {name: '连接远程画面'})).toBeDisabled()
   expect(attempts).toEqual([])
 })
 
-// Playwright serves the real application modules at a synthetic HTTPS origin
+// Playwright serves the built application at a synthetic HTTPS origin
 // and supplies a synthetic RFB peer. This verifies the actual noVNC renderer;
 // the separate Go TLS integration and privileged x11vnc tests verify transport
 // and real desktop pixels. This is not a production login or a TLS test.
-test('noVNC renders raw framebuffer and clears it on disconnect without input', async ({page, request}) => {
-  await page.route('https://browseai-fixture.invalid/**', async route => {
-    const url = new URL(route.request().url())
-    await route.fulfill({response: await request.get('http://127.0.0.1:5173' + url.pathname + url.search)})
-  })
+test('noVNC renders raw framebuffer and clears it on disconnect without input', async ({page}) => {
+  await serveViewerFixture(page)
 
   const side = 64
   const version = Buffer.from('RFB 003.008\n')
@@ -65,7 +81,10 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
       unexpected.push(reason)
       void ws.close({code: 1002})
     }
-    ws.onClose(() => { closed = true })
+    ws.onClose(() => {
+      closed = true
+      void ws.close({code: 1000})
+    })
     ws.onMessage(message => {
       if (typeof message === 'string') {
         fail('text frame')
@@ -121,11 +140,40 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
     ws.send(version)
   })
 
-  await page.goto('https://browseai-fixture.invalid/browser/view')
+  const browserErrors: string[] = []
+  page.on('pageerror', error => browserErrors.push(error.message.slice(0, 200)))
+  page.on('console', message => {
+    if (message.type() === 'error' && browserErrors.length < 12) browserErrors.push(message.text().slice(0, 200))
+  })
+  await page.goto(fixtureOrigin + '/browser/view')
   await expect(page.getByTestId('viewer-state')).toHaveText('尚未连接')
+  // Playwright 1.50 wraps WebSocketMock in a subclass. noVNC 1.7 checks
+  // only own keys and the immediate prototype, not the inherited ones.
+  // Expose the existing descriptors on the fixture wrapper; do not replace
+  // implementations, alter RFB messages, or change the application code.
+  await page.evaluate(() => {
+    const proto = WebSocket.prototype
+    for (const key of ['send', 'close', 'binaryType', 'onerror', 'onmessage', 'onopen', 'protocol', 'readyState']) {
+      if (Object.prototype.hasOwnProperty.call(proto, key)) continue
+      let parent = Object.getPrototypeOf(proto)
+      while (parent) {
+        const descriptor = Object.getOwnPropertyDescriptor(parent, key)
+        if (descriptor) {
+          Object.defineProperty(proto, key, descriptor)
+          break
+        }
+        parent = Object.getPrototypeOf(parent)
+      }
+    }
+  })
   expect(connected).toBe(0)
   await page.getByRole('button', {name: '连接远程画面'}).click()
-  await expect(page.getByTestId('viewer-state')).toHaveText('已连接 · 只读', {timeout: 15000})
+  try {
+    await expect(page.getByTestId('viewer-state')).toHaveText('已连接 · 只读', {timeout: 15000})
+  } catch (error) {
+    console.error('Synthetic noVNC fixture:', {connected, frameSent, unexpected, browserErrors})
+    throw error
+  }
   const canvas = page.getByTestId('remote-screen').locator('canvas')
   await expect(canvas).toBeVisible()
   await expect.poll(async () => canvas.evaluate(el => {
