@@ -383,13 +383,8 @@ jobs:
       - name: Provision trusted Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2 x11vnc xdotool dpkg-dev
-          # Source and build dependencies come from the signed Ubuntu
-          # archive. Never use an unreviewed binary from a third party.
-          printf '%s\n' 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble universe' 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates universe' 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security universe' | sudo tee /etc/apt/sources.list.d/browseai-x11vnc-source.list >/dev/null
-          sudo apt-get update
-          sudo apt-get build-dep -y x11vnc
-          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv /usr/bin/x11vnc /usr/bin/xdotool; do
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2 x11vnc xdotool tigervnc-scraping-server
+          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv /usr/bin/x11vnc /usr/bin/xdotool /usr/bin/X0tigervnc; do
             test -x "$path"
             namei -l "$path"
           done
@@ -406,24 +401,6 @@ jobs:
           sudo dpkg-deb -x "$deps/chrome.deb" "$deps/root"
           sudo test -x "$deps/root/opt/google/chrome/chrome"
           test -z "$(sudo find "$deps/root/opt" ! -type l \( ! -uid 0 -o -perm /022 \) -print -quit)"
-          # Build the manual-input fixture as the ordinary runner user.
-          # Keep the stock x11vnc for the separate read-only check.
-          version="$(dpkg-query -W -f='${Version}' x11vnc)"
-          patcher="$PWD/testdata/patch_x11vnc_sync_fixture.py"
-          mkdir "$work/vnc-source"
-          (
-            cd "$work/vnc-source"
-            apt-get source "x11vnc=$version"
-            set -- x11vnc-*/
-            test "$#" -eq 1
-            test -d "$1"
-            cd "$1"
-            python3 "$patcher" src/xwrappers.c
-            DEB_BUILD_OPTIONS="nocheck parallel=2" dpkg-buildpackage -b -uc -us
-            test -x src/x11vnc
-            sudo install -d -m 0755 "$deps/root/opt/browseai-fixture"
-            sudo install -o root -g root -m 0755 src/x11vnc "$deps/root/opt/browseai-fixture/x11vnc"
-          )
           go test -mod=readonly -c -o "$work/controller.test" .
           sudo /usr/bin/unshare --mount --net --propagation private -- /usr/bin/bash -eu -c '
             /usr/bin/mount --bind "$2/root/opt" /opt

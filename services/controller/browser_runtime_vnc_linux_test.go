@@ -283,9 +283,10 @@ finally:
 
 // Mandatory real integration fixture, never a production VNC launcher.
 // The display has already been verified against the owned desktop scope.
-// x11vnc runs under the same isolated UID and cgroup as the browser. Its
-// inetd mode consumes the connected socket only; the outer gate authenticates
-// viewers. No screen capture or input is written to disk.
+// Both VNC backends run under the same isolated UID and cgroup as the
+// browser. The read-only backend inherits a connected socket; the manual
+// backend uses a private Unix socket with verified peer credentials.
+// The outer gate authenticates viewers. No screen data is persisted.
 func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, in browserProfileRequest, grant browserProfileGrant, nodeToken string, check browserProfileChecker, display, leaf string, manual bool) {
 	t.Helper()
 	if os.Geteuid() != 0 || os.Getenv("BROWSEAI_REQUIRE_DESKTOP_TEST") != "1" ||
@@ -316,45 +317,58 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		t.Fatal("fixture view gate failed", err)
 	}
 	defer gate.stop()
-	backend, fd, err := browserFixtureVNCPair(run)
-	if err != nil {
-		t.Fatal("private VNC connection failed", err)
-	}
-	defer backend.Close()
-	defer fd.Close()
-
-	// The stock distribution executable remains mandatory for view-only
-	// acceptance. Manual acceptance uses the reviewed synchronous build
-	// from the same signed Ubuntu source package, mounted read-only.
-	program := "/usr/bin/x11vnc"
-	if manual {
-		program = "/opt/browseai-fixture/x11vnc"
-		if !trustedBrowserProgram(program) {
-			t.Fatal("trusted synchronous VNC fixture required")
-		}
-	}
+	// Keep the inherited connected socket for stock x11vnc read-only
+	// tests. Manual control uses a TigerVNC Unix-only endpoint in an
+	// isolated tmpfs directory, never a client-provided network address.
+	var backend net.Conn
+	var fd *os.File
+	var socketPath string
 	var diagnostics browserDesktopFixtureLog
-	args := []string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
-		program, "-inetd", "-nopw", "-norc", "-safer", "-nocmds",
-		"-nosel", "-nobell", "-nocursor", "-noshm", "-noxdamage", "-rfbversion", "3.8",
-		"-display", display, "-auth", filepath.Join(leaf, "Xauthority")}
-	if !manual {
-		args = append(args, "-q", "-viewonly")
+	program := "/usr/bin/x11vnc"
+	var args []string
+	if manual {
+		program = "/usr/bin/X0tigervnc"
+		if !trustedBrowserProgram(program) {
+			t.Fatal("trusted TigerVNC fixture required")
+		}
+		dir, err := os.MkdirTemp("/tmp", "browseai-vnc-")
+		if err != nil {
+			t.Fatal("private VNC directory failed", err)
+		}
+		defer os.RemoveAll(dir)
+		if err := os.Chown(dir, int(credential.Uid), int(credential.Gid)); err != nil {
+			t.Fatal("private VNC directory ownership failed", err)
+		}
+		socketPath = filepath.Join(dir, "rfb.sock")
+		args = []string{"-display", display, "-rfbport", "-1", "-rfbunixpath", socketPath,
+			"-rfbunixmode", "0600", "-SecurityTypes", "None", "-MaxDisconnectionTime", "3",
+			"-AcceptCutText=0", "-SendCutText=0", "-AcceptKeyEvents=1", "-AcceptPointerEvents=1",
+			"-UseSHM=0", "-CompareFB=0"}
 	} else {
-		// Use single-threaded inetd and the synchronous XTEST build.
-		// The patch synchronizes the original input requests on their
-		// own X connection; it does not add or repeat input events.
-		args = append(args, "-noxkb", "-nomodtweak", "-nonap", "-nowf", "-noscr", "-noxrecord", "-debug_pointer", "-debug_keyboard")
-		defer func() {
-			if t.Failed() {
-				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
-			}
-		}()
+		backend, fd, err = browserFixtureVNCPair(run)
+		if err != nil {
+			t.Fatal("private VNC connection failed", err)
+		}
+		defer backend.Close()
+		defer fd.Close()
+		args = []string{"-inetd", "-nopw", "-norc", "-safer", "-nocmds", "-nosel", "-nobell",
+			"-nocursor", "-noshm", "-noxdamage", "-rfbversion", "3.8", "-display", display,
+			"-auth", filepath.Join(leaf, "Xauthority"), "-q", "-viewonly"}
 	}
-	cmd := exec.CommandContext(run, "/usr/bin/setpriv", args...)
+	cmd := exec.CommandContext(run, "/usr/bin/setpriv", append([]string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", program}, args...)...)
 	cmd.Dir = "/"
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = fd, fd, &diagnostics
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf, "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
+	cmd.Stderr = &diagnostics
+	if manual {
+		cmd.Stdout = &diagnostics
+	} else {
+		cmd.Stdin, cmd.Stdout = fd, fd
+	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
+		}
+	}()
 	cmd.WaitDelay = 2 * time.Second
 
 	scope.mu.Lock()
@@ -380,7 +394,9 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	if err != nil {
 		t.Fatal("contained VNC launch failed", err)
 	}
-	_ = fd.Close()
+	if fd != nil {
+		_ = fd.Close()
+	}
 	processDone := make(chan struct{})
 	var processErr error
 	go func() {
@@ -389,9 +405,52 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	}()
 	defer func() {
 		cancel()
-		_ = backend.Close()
+		if backend != nil {
+			_ = backend.Close()
+		}
 		<-processDone
 	}()
+	if manual {
+		// Authenticate the actual Unix peer before accepting RFB bytes.
+		for attempt := 0; attempt < 40; attempt++ {
+			info, statErr := os.Lstat(socketPath)
+			if statErr == nil {
+				st, ok := info.Sys().(*syscall.Stat_t)
+				if !ok || info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != 0600 ||
+					st.Uid != credential.Uid || st.Gid != credential.Gid {
+					t.Fatal("unexpected TigerVNC socket ownership or mode")
+				}
+				conn, dialErr := net.DialTimeout("unix", socketPath, 100*time.Millisecond)
+				if dialErr == nil {
+					backend = conn
+					break
+				}
+			}
+			select {
+			case <-processDone:
+				t.Fatalf("TigerVNC exited before admission: %v", processErr)
+			case <-run.Done():
+				t.Fatal("TigerVNC admission cancelled")
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if backend == nil {
+			t.Fatal("private TigerVNC endpoint unavailable")
+		}
+		raw, err := backend.(*net.UnixConn).SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var peer *syscall.Ucred
+		var peerErr error
+		if err := raw.Control(func(fd uintptr) {
+			peer, peerErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		}); err != nil || peerErr != nil || peer == nil || int(peer.Pid) != cmd.Process.Pid ||
+			peer.Uid != credential.Uid || peer.Gid != credential.Gid {
+			t.Fatal("TigerVNC peer identity mismatch")
+		}
+		t.Log("BROWSER_REAL_CONTROL_PRIVATE_UNIX_PEER_PASS")
+	}
 
 	client, front := net.Pipe()
 	defer client.Close()
@@ -451,7 +510,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	}
 	browserFixtureExpectColor(t, client, [3]byte{0xac, 0x68, 0x12})
 	if manual {
-		t.Log("BROWSER_SYNC_VNC_FIXTURE_ACTIVE")
+		t.Log("BROWSER_TIGERVNC_MANUAL_FIXTURE_ACTIVE")
 		browserFixtureFocus(t, run, scope, credential, display, leaf)
 		// Click a point in the already verified page region, not the
 		// browser toolbar. The pixel oracle requires both press/release.
