@@ -43,7 +43,8 @@ test('remote viewer rejects insecure or parameterized addresses', async ({page})
 // and supplies a synthetic RFB peer. This verifies the actual noVNC renderer;
 // the separate Go TLS integration and privileged x11vnc tests verify transport
 // and real desktop pixels. This is not a production login or a TLS test.
-test('noVNC renders raw framebuffer and clears it on disconnect without input', async ({page}) => {
+for (const manual of [false, true]) {
+test(manual ? 'noVNC explicit control admission sends manual input and seals after disconnect' : 'noVNC renders raw framebuffer and clears it on disconnect without input', async ({page}) => {
   await serveViewerFixture(page)
 
   const side = 64
@@ -66,11 +67,12 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
 
   const unexpected: string[] = []
   let connected = 0
+  const input: number[][] = []
   let frameSent = false
   let closed = false
-  await page.routeWebSocket('**/browser/view/ws', ws => {
+  await page.routeWebSocket('**/browser/*/ws', ws => {
     connected++
-    if (ws.url() !== 'wss://browseai-fixture.invalid/browser/view/ws') {
+    if (ws.url() !== 'wss://browseai-fixture.invalid/browser/' + (manual ? 'control' : 'view') + '/ws') {
       unexpected.push('wrong endpoint')
       void ws.close({code: 1002})
       return
@@ -118,6 +120,8 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
           length = 4 + count * 4
         } else if (kind === 3) {
           length = 10
+        } else if (manual && (kind === 4 || kind === 5)) {
+          length = kind === 4 ? 8 : 6
         } else {
           fail('input or unsupported message ' + kind)
           return
@@ -130,6 +134,7 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
             return
           }
         }
+        if (kind === 4 || kind === 5) input.push(Array.from(pending.subarray(0, length)))
         pending = pending.subarray(length)
         if (kind === 3 && !frameSent) {
           frameSent = true
@@ -167,9 +172,19 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
     }
   })
   expect(connected).toBe(0)
-  await page.getByRole('button', {name: '连接远程画面'}).click()
+  if (manual) {
+    await page.getByRole('button', {name: '人工接管', exact: true}).click()
+    await expect(page.getByRole('group', {name: '人工接管确认'})).toBeVisible()
+    expect(connected).toBe(0)
+    await page.getByRole('button', {name: '取消申请'}).click()
+    expect(connected).toBe(0)
+    await page.getByRole('button', {name: '人工接管', exact: true}).click()
+    await page.getByRole('button', {name: '确认申请接管'}).click()
+  } else {
+    await page.getByRole('button', {name: '连接远程画面'}).click()
+  }
   try {
-    await expect(page.getByTestId('viewer-state')).toHaveText('已连接 · 只读', {timeout: 15000})
+    await expect(page.getByTestId('viewer-state')).toHaveText(manual ? '已连接 · 人工接管' : '已连接 · 只读', {timeout: 15000})
   } catch (error) {
     console.error('Synthetic noVNC fixture:', {connected, frameSent, unexpected, browserErrors})
     throw error
@@ -185,10 +200,21 @@ test('noVNC renders raw framebuffer and clears it on disconnect without input', 
   await canvas.click()
   await page.keyboard.press('A')
   await page.keyboard.press('Enter')
-  await page.getByRole('button', {name: '断开连接'}).click()
+  if (manual) {
+    await expect.poll(() => input.some(m => m[0] === 5 && m[1] === 1)).toBe(true)
+    await expect.poll(() => input.some(m => m[0] === 5 && m[1] === 0)).toBe(true)
+    await expect.poll(() => input.some(m => m[0] === 4 && m[1] === 1)).toBe(true)
+    await expect.poll(() => input.some(m => m[0] === 4 && m[1] === 0)).toBe(true)
+  }
+  await page.getByRole('button', {name: manual ? '结束接管' : '断开连接'}).click()
   await expect(page.getByTestId('viewer-state')).toHaveText('连接已断开', {timeout: 10000})
+  if (manual) {
+    await expect(page.getByRole('button', {name: '人工接管', exact: true})).toBeDisabled()
+    await expect(page.getByRole('button', {name: '连接远程画面'})).toBeDisabled()
+  }
   await expect(canvas).toHaveCount(0)
   await expect.poll(() => closed).toBe(true)
   expect(connected).toBe(1)
   expect(unexpected).toEqual([])
 })
+}

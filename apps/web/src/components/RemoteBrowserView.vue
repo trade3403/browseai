@@ -3,7 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type RFB from '@novnc/novnc'
 
 type ViewerState = 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'closed' | 'failed'
+type ViewerMode = 'view' | 'control'
 const state = ref<ViewerState>('idle')
+const mode = ref<ViewerMode>('view')
+const confirming = ref(false)
+// A manual attempt is single-use on this page. A fresh trusted admission
+// is required after it ends; no automatic reconnect or mode downgrade.
+const controlAttempted = ref(false)
 const screen = ref<HTMLElement>()
 const secure = window.isSecureContext && window.location.protocol === 'https:' &&
   window.location.search === '' && window.location.hash === ''
@@ -11,6 +17,7 @@ let viewer: RFB | undefined
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const busy = computed(() => state.value === 'connecting' || state.value === 'connected' || state.value === 'disconnecting')
+const canStart = computed(() => secure && !busy.value && !controlAttempted.value && !confirming.value)
 const labels: Record<ViewerState, string> = {
   idle: '尚未连接',
   connecting: '正在验证远程连接',
@@ -19,6 +26,8 @@ const labels: Record<ViewerState, string> = {
   closed: '连接已断开',
   failed: '连接失败或授权失效',
 }
+const statusLabel = computed(() => state.value === 'connected' && mode.value === 'control'
+  ? '已连接 · 人工接管' : labels[state.value])
 function clearTimer() {
   if (timer !== undefined) clearTimeout(timer)
   timer = undefined
@@ -48,6 +57,8 @@ function closeView(next: 'closed' | 'failed' = 'closed') {
     if (generation === id) finish(next)
   })
   try {
+    previous.viewOnly = true
+    previous.focusOnClick = false
     previous.disconnect()
   } catch {
     // Do not permit another connection after uncertain teardown.
@@ -63,8 +74,18 @@ function closeView(next: 'closed' | 'failed' = 'closed') {
     }
   }, 5000)
 }
-async function connect() {
-  if (!secure || busy.value || !screen.value) return
+function requestControl() {
+  if (canStart.value) confirming.value = true
+}
+function approveControl() {
+  if (!confirming.value || !secure || busy.value || controlAttempted.value) return
+  confirming.value = false
+  void connect('control')
+}
+async function connect(requested: ViewerMode = 'view') {
+  if (!canStart.value || !screen.value) return
+  mode.value = requested
+  if (requested === 'control') controlAttempted.value = true
   const id = ++generation
   state.value = 'connecting'
   clearScreen()
@@ -74,9 +95,10 @@ async function connect() {
   try {
     const { default: RemoteFrame } = await import('@novnc/novnc')
     if (generation !== id || state.value !== 'connecting' || !screen.value) return
-    // No remote address, session credential or mode from URL parameters,
-    // local storage or client configuration. The server owns admission.
-    const remote = new RemoteFrame(screen.value, 'wss://' + window.location.host + '/browser/view/ws', {
+    // Fixed same-origin endpoints only. Selecting the control endpoint
+    // is a request, not a grant; the server must authorize the handshake.
+    const path = requested === 'control' ? '/browser/control/ws' : '/browser/view/ws'
+    const remote = new RemoteFrame(screen.value, 'wss://' + window.location.host + path, {
       shared: true,
       wsProtocols: ['binary'],
     })
@@ -88,6 +110,12 @@ async function connect() {
     remote.addEventListener('connect', () => {
       if (generation !== id) return
       clearTimer()
+      // Input becomes possible only on the explicitly approved control
+      // connection, after the server has completed RFB admission.
+      if (requested === 'control') {
+        remote.viewOnly = false
+        remote.focusOnClick = true
+      }
       state.value = 'connected'
     })
     remote.addEventListener('disconnect', () => {
@@ -108,7 +136,14 @@ function dispose() {
   clearTimer()
   const previous = viewer
   viewer = undefined
-  try { previous?.disconnect() } catch { /* teardown only */ }
+  confirming.value = false
+  if (previous) {
+    try {
+      previous.viewOnly = true
+      previous.focusOnClick = false
+      previous.disconnect()
+    } catch { /* teardown only */ }
+  }
   clearScreen()
   state.value = 'closed'
 }
@@ -124,21 +159,27 @@ onBeforeUnmount(() => {
     <header class="view-header">
       <div>
         <h1>远程浏览器 · noVNC</h1>
-        <p>只读查看，人工接管尚未开放</p>
+        <p>默认只读查看；人工接管需明确确认和服务端授权</p>
       </div>
-      <span role="status" data-testid="viewer-state">{{ labels[state] }}</span>
+      <span role="status" data-testid="viewer-state">{{ statusLabel }}</span>
     </header>
     <div class="view-controls">
-      <button :disabled="!secure || busy" @click="connect">连接远程画面</button>
-      <button :disabled="state !== 'connecting' && state !== 'connected'" @click="closeView()">断开连接</button>
-      <button disabled>人工接管</button>
+      <button :disabled="!canStart" @click="connect()">连接远程画面</button>
+      <button :disabled="state !== 'connecting' && state !== 'connected'" @click="closeView()">{{ mode === 'control' && busy ? '结束接管' : '断开连接' }}</button>
+      <button :disabled="!canStart" @click="requestControl">人工接管</button>
       <a href="/">返回模拟工作台</a>
     </div>
+    <section v-if="confirming" class="control-confirm" role="group" aria-label="人工接管确认">
+      <p>接管后键盘和鼠标将发送到远程浏览器。只允许人工操作，不自动发送消息；服务端仍须授权。</p>
+      <button @click="approveControl">确认申请接管</button>
+      <button @click="confirming = false">取消申请</button>
+    </section>
     <p v-if="!secure" role="alert">仅允许无查询参数的 HTTPS 同源页面，请使用已授权的远程查看入口。</p>
     <p v-else-if="state === 'idle'">连接需要服务端授权，不输入或保存账号凭据。</p>
     <p v-else-if="state === 'disconnecting'">等待连接关闭；未确认关闭前禁止重连。</p>
     <p v-else-if="state === 'failed'">请检查会话授权或连接配置。</p>
-    <div ref="screen" class="view-screen" data-testid="remote-screen" aria-label="只读远程浏览器画面" />
+    <p v-if="controlAttempted && !busy" role="status">本次接管已结束或未获授权。请从可信入口重新获得授权，不自动重连。</p>
+    <div ref="screen" class="view-screen" data-testid="remote-screen" :aria-label="state === 'connected' && mode === 'control' ? '人工接管远程浏览器画面' : '只读远程浏览器画面'" />
     <p class="view-note">画面仅在内存中显示；不录屏、不保存聊天正文或键盘输入。</p>
   </main>
 </template>
@@ -149,8 +190,11 @@ onBeforeUnmount(() => {
 .view-header h1 { font-size: 22px; margin: 0 0 6px; }
 .view-header p, .view-note { color: #a9bbca; margin: 0; }
 .view-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.view-controls button { background: #253a50; color: #eef5ff; border: 1px solid #537493; border-radius: 6px; padding: 9px 14px; cursor: pointer; }
+.view-controls button, .control-confirm button { background: #253a50; color: #eef5ff; border: 1px solid #537493; border-radius: 6px; padding: 9px 14px; cursor: pointer; }
 .view-controls button:disabled { opacity: .5; cursor: not-allowed; }
+.control-confirm { border: 1px solid #537493; border-radius: 6px; padding: 12px; }
+.control-confirm p { margin: 0 0 12px; }
+.control-confirm button { margin-right: 12px; }
 .view-controls a { color: #9acbff; }
 .view-screen { background: #080e15; border: 1px solid #33465b; border-radius: 8px; overflow: hidden; min-height: 240px; height: min(70vh, 864px); }
 </style>
