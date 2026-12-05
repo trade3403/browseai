@@ -323,21 +323,28 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	defer backend.Close()
 	defer fd.Close()
 
+	// The stock distribution executable remains mandatory for view-only
+	// acceptance. Manual acceptance uses the reviewed synchronous build
+	// from the same signed Ubuntu source package, mounted read-only.
+	program := "/usr/bin/x11vnc"
+	if manual {
+		program = "/opt/browseai-fixture/x11vnc"
+		if !trustedBrowserProgram(program) {
+			t.Fatal("trusted synchronous VNC fixture required")
+		}
+	}
 	var diagnostics browserDesktopFixtureLog
 	args := []string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
-		"/usr/bin/x11vnc", "-inetd", "-nopw", "-norc", "-safer", "-nocmds",
+		program, "-inetd", "-nopw", "-norc", "-safer", "-nocmds",
 		"-nosel", "-nobell", "-nocursor", "-noshm", "-noxdamage", "-rfbversion", "3.8",
 		"-display", display, "-auth", filepath.Join(leaf, "Xauthority")}
 	if !manual {
 		args = append(args, "-q", "-viewonly")
 	} else {
-		// Use the previously verified basic keyboard mapping. Preserve
-		// bounded diagnostics for this fixed synthetic fixture only.
-		// inetd uses the established single-threaded handshake path.
-		// Process available input eagerly and regularly refresh the
-		// X11 framebuffer without drag/scroll heuristics. No remote
-		// commands or additional listeners are enabled.
-		args = append(args, "-noxkb", "-nomodtweak", "-always_inject", "-input_eagerly", "-nonap", "-nowait_bog", "-wait", "10", "-defer", "5", "-nowf", "-noscr", "-noxrecord", "-fixscreen", "X=1", "-debug_pointer", "-debug_keyboard")
+		// Use single-threaded inetd and the synchronous XTEST build.
+		// The patch synchronizes the original input requests on their
+		// own X connection; it does not add or repeat input events.
+		args = append(args, "-noxkb", "-nomodtweak", "-nonap", "-nowf", "-noscr", "-noxrecord", "-debug_pointer", "-debug_keyboard")
 		defer func() {
 			if t.Failed() {
 				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
@@ -423,7 +430,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	}
 	// Verify the actual executable and kernel security attributes after exec.
 	proc := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid))
-	trusted, err := os.Stat("/usr/bin/x11vnc")
+	trusted, err := os.Stat(program)
 	actual, actualErr := os.Stat(filepath.Join(proc, "exe"))
 	status, statusErr := os.ReadFile(filepath.Join(proc, "status"))
 	if err != nil || actualErr != nil || !os.SameFile(trusted, actual) || statusErr != nil {
@@ -444,6 +451,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	}
 	browserFixtureExpectColor(t, client, [3]byte{0xac, 0x68, 0x12})
 	if manual {
+		t.Log("BROWSER_SYNC_VNC_FIXTURE_ACTIVE")
 		browserFixtureFocus(t, run, scope, credential, display, leaf)
 		// Click a point in the already verified page region, not the
 		// browser toolbar. The pixel oracle requires both press/release.
