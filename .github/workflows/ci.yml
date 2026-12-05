@@ -388,7 +388,7 @@ jobs:
             test -x "$path"
             namei -l "$path"
           done
-      - name: Verify real Chromium, Xvfb and read-only VNC desktop lifecycle
+      - name: Verify real Chromium, Xvfb, VNC and manual input lifecycle
         run: |
           work="$(mktemp -d "$RUNNER_TEMP/browseai-desktop.XXXXXX")"
           deps="$(sudo mktemp -d /var/lib/browseai-desktop-deps.XXXXXX)"

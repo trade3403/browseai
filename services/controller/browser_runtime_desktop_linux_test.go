@@ -211,7 +211,8 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		duplicate.close()
 		t.Fatal("desktop released profile prematurely")
 	}
-	verifyBrowserRealVNC(t, ctx, scope, credential, in, grant, token, check, desktopDisplay, leaf)
+	verifyBrowserRealVNC(t, ctx, scope, credential, in, grant, token, check, desktopDisplay, leaf, false)
+	verifyBrowserRealVNC(t, ctx, scope, credential, in, grant, token, check, desktopDisplay, leaf, true)
 	// Revoke the actual launch claim while a real desktop is running.
 	revoked.Store(true)
 	select {

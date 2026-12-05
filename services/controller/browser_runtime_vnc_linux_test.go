@@ -83,7 +83,7 @@ func browserFixtureVNCHandshake(client io.ReadWriter) error {
 // Read a bounded nonincremental 64x64 region inside the synthetic page.
 // Accept split raw rectangles, reject overlapping/out-of-region rectangles,
 // and verify a known RGB value rather than treating any bytes as a picture.
-func browserFixtureVNCFrame(client io.ReadWriter) (bool, error) {
+func browserFixtureVNCFrame(client io.ReadWriter, color [3]byte) (bool, error) {
 	const origin = 500
 	const side = 64
 	request := []byte{3, 0, 1, 244, 1, 244, 0, side, 0, side}
@@ -123,7 +123,7 @@ func browserFixtureVNCFrame(client io.ReadWriter) (bool, error) {
 				seen[index] = true
 				total++
 				offset := (row*w + col) * 4
-				if pixels[offset] == 0xac && pixels[offset+1] == 0x68 && pixels[offset+2] == 0x12 {
+				if pixels[offset] == color[0] && pixels[offset+1] == color[1] && pixels[offset+2] == color[2] {
 					matching++
 				}
 			}
@@ -132,12 +132,29 @@ func browserFixtureVNCFrame(client io.ReadWriter) (bool, error) {
 	return total == side*side && matching*100 >= 90*side*side, nil
 }
 
+// Check the actual framebuffer after each input sequence. The fixture page
+// changes its background only after a complete mouse or keyboard gesture.
+func browserFixtureExpectColor(t *testing.T, client io.ReadWriter, color [3]byte) {
+	t.Helper()
+	for attempt := 0; attempt < 10; attempt++ {
+		matched, err := browserFixtureVNCFrame(client, color)
+		if err != nil {
+			t.Fatal("real VNC framebuffer decode failed", err)
+		}
+		if matched {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("VNC framebuffer did not reach expected BGR color %x", color)
+}
+
 // Mandatory real integration fixture, never a production VNC launcher.
 // The display has already been verified against the owned desktop scope.
 // x11vnc runs under the same isolated UID and cgroup as the browser. Its
 // inetd mode consumes the connected socket only; the outer gate authenticates
 // viewers. No screen capture or input is written to disk.
-func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, in browserProfileRequest, grant browserProfileGrant, nodeToken string, check browserProfileChecker, display, leaf string) {
+func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, in browserProfileRequest, grant browserProfileGrant, nodeToken string, check browserProfileChecker, display, leaf string, manual bool) {
 	t.Helper()
 	if os.Geteuid() != 0 || os.Getenv("BROWSEAI_REQUIRE_DESKTOP_TEST") != "1" ||
 		!browserDesktopEnvironmentReady() || !trustedBrowserProgram("/usr/bin/x11vnc") ||
@@ -154,7 +171,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		t.Fatal("fixture session admission failed", err)
 	}
 	gate, err := newBrowserViewGate(target, sessions, func(ctx context.Context, _ principal, got browserViewTarget, control bool) error {
-		if control || got != target {
+		if (control && !manual) || got != target {
 			return errBrowserNode
 		}
 		current, err := check(ctx, in, nodeToken)
@@ -175,10 +192,14 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	defer fd.Close()
 
 	var diagnostics browserDesktopFixtureLog
-	cmd := exec.CommandContext(run, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
-		"/usr/bin/x11vnc", "-inetd", "-q", "-nopw", "-norc", "-safer", "-nocmds", "-viewonly",
+	args := []string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
+		"/usr/bin/x11vnc", "-inetd", "-q", "-nopw", "-norc", "-safer", "-nocmds",
 		"-nosel", "-nobell", "-nocursor", "-noshm", "-noxdamage", "-rfbversion", "3.8",
-		"-display", display, "-auth", filepath.Join(leaf, "Xauthority"))
+		"-display", display, "-auth", filepath.Join(leaf, "Xauthority")}
+	if !manual {
+		args = append(args, "-viewonly")
+	}
+	cmd := exec.CommandContext(run, "/usr/bin/setpriv", args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = fd, fd, &diagnostics
@@ -222,10 +243,26 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 
 	client, front := net.Pipe()
 	defer client.Close()
+	var owner *browserViewConnection
+	if manual {
+		owner, err = gate.open(run, token)
+		if err != nil || gate.acquireControl(run, owner) != nil {
+			_ = front.Close()
+			t.Fatal("fixture manual control approval failed")
+		}
+	}
 	relayDone := make(chan struct{})
 	go func() {
+		defer close(relayDone)
+		if manual {
+			// Never reopen or transfer this gate. Actual pressed-state
+			// reset is a separate acceptance increment; retire this
+			// synthetic runtime via the caller's verified teardown.
+			defer gate.stop()
+			_ = relayBrowserRFBMode(run, gate, owner, front, backend, true)
+			return
+		}
 		_ = relayBrowserRFB(run, gate, token, front, backend)
-		close(relayDone)
 	}()
 	defer func() {
 		cancel()
@@ -260,20 +297,26 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	if err != nil || !strings.HasSuffix(string(cgroup), "/"+scope.name+"\n") {
 		t.Fatal("VNC process escaped its owned browser scope")
 	}
-	matched := false
-	for attempt := 0; attempt < 6 && !matched; attempt++ {
-		matched, err = browserFixtureVNCFrame(client)
-		if err != nil {
-			t.Fatal("real VNC framebuffer decode failed", err)
+	browserFixtureExpectColor(t, client, [3]byte{0xac, 0x68, 0x12})
+	if manual {
+		// Click a point in the already verified page region, not the
+		// browser toolbar. The pixel oracle requires both press/release.
+		if browserRFBWrite(client, []byte{5, 1, 2, 20, 2, 20}) != nil ||
+			browserRFBWrite(client, []byte{5, 0, 2, 20, 2, 20}) != nil {
+			t.Fatal("real VNC pointer write failed")
 		}
-		if !matched {
-			time.Sleep(200 * time.Millisecond)
+		browserFixtureExpectColor(t, client, [3]byte{0x45, 0x78, 0x23})
+		t.Log("BROWSER_REAL_CONTROL_POINTER_PASS")
+		// The fixed local page requires keydown and keyup of ASCII a.
+		if browserRFBWrite(client, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}) != nil ||
+			browserRFBWrite(client, []byte{4, 0, 0, 0, 0, 0, 0, 'a'}) != nil {
+			t.Fatal("real VNC keyboard write failed")
 		}
+		browserFixtureExpectColor(t, client, [3]byte{0x71, 0x3b, 0xa2})
+		t.Log("BROWSER_REAL_CONTROL_KEYBOARD_PASS")
+	} else {
+		t.Log("BROWSER_REAL_VNC_PIXELS_PASS")
 	}
-	if !matched {
-		t.Fatal("VNC framebuffer did not contain the synthetic Chrome page")
-	}
-	t.Log("BROWSER_REAL_VNC_PIXELS_PASS")
 	if err := client.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -297,5 +340,9 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	case <-run.Done():
 		t.Fatal("VNC process did not exit after viewer revocation")
 	}
-	t.Log("BROWSER_REAL_VNC_REVOCATION_PASS")
+	if manual {
+		t.Log("BROWSER_REAL_CONTROL_REVOCATION_PASS")
+	} else {
+		t.Log("BROWSER_REAL_VNC_REVOCATION_PASS")
+	}
 }
