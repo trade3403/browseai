@@ -33,6 +33,17 @@ func relayBrowserRFB(ctx context.Context, gate *browserViewGate, token string, c
 		gate.revoke(view)
 		_ = gate.finishDrained(view)
 	}()
+	return relayBrowserRFBAdmitted(ctx, gate, view, client, backend)
+}
+
+// The caller owns the admitted view and releases it only after this
+// function returns. Both transports are closed before forwarding drains.
+func relayBrowserRFBAdmitted(ctx context.Context, gate *browserViewGate, view *browserViewConnection, client, backend net.Conn) error {
+	defer client.Close()
+	defer backend.Close()
+	if gate.validate(ctx, view, false) != nil {
+		return errBrowserNode
+	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// The watcher closes both sockets on loss of access, even while a
