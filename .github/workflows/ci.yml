@@ -383,8 +383,8 @@ jobs:
       - name: Provision trusted Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2 x11vnc
-          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv /usr/bin/x11vnc; do
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2 x11vnc xdotool
+          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv /usr/bin/x11vnc /usr/bin/xdotool; do
             test -x "$path"
             namei -l "$path"
           done

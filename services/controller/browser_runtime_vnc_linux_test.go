@@ -149,6 +149,51 @@ func browserFixtureExpectColor(t *testing.T, client io.ReadWriter, color [3]byte
 	t.Fatalf("VNC framebuffer did not reach expected BGR color %x", color)
 }
 
+// Xvfb has no window manager. Establish the actual X11 input focus in
+// the isolated fixture, rather than relying on a DOM focus indication.
+// This helper only queries and focuses the known synthetic window. All
+// key and pointer events must still traverse the authorized RFB relay.
+func browserFixtureFocus(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf string) {
+	t.Helper()
+	if !trustedBrowserProgram("/usr/bin/xdotool") {
+		t.Fatal("trusted X11 focus helper unavailable")
+	}
+	run := func(args ...string) string {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(probe, "/usr/bin/setpriv", append([]string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/xdotool"}, args...)...)
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf, "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
+		var output browserDesktopFixtureLog
+		cmd.Stdout, cmd.Stderr = &output, &output
+		cmd.WaitDelay = time.Second
+		scope.mu.Lock()
+		if scope.dir == nil || scope.stopConfirmed || !scope.supervised || probe.Err() != nil {
+			scope.mu.Unlock()
+			t.Fatal("X11 focus scope unavailable")
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential, UseCgroupFD: true, CgroupFD: int(scope.dir.Fd())}
+		err := cmd.Start()
+		scope.mu.Unlock()
+		if err != nil {
+			t.Fatal("contained X11 focus helper failed to start", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("X11 focus helper failed: %v: %q", err, output.String())
+		}
+		return strings.TrimSpace(output.String())
+	}
+	window := run("search", "--onlyvisible", "--name", "^BrowseAI desktop fixture")
+	if id, err := strconv.ParseUint(window, 10, 32); err != nil || id == 0 {
+		t.Fatalf("expected one synthetic Chrome window, got %q", window)
+	}
+	run("windowfocus", "--sync", window)
+	if focused := run("getwindowfocus"); focused != window {
+		t.Fatalf("X11 focus mismatch: got %q want %q", focused, window)
+	}
+	t.Log("BROWSER_REAL_CONTROL_X11_FOCUS_PASS")
+}
+
 // Mandatory real integration fixture, never a production VNC launcher.
 // The display has already been verified against the owned desktop scope.
 // x11vnc runs under the same isolated UID and cgroup as the browser. Its
@@ -198,6 +243,15 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		"-display", display, "-auth", filepath.Join(leaf, "Xauthority")}
 	if !manual {
 		args = append(args, "-viewonly")
+	} else {
+		// Debug only the fixed synthetic input. The bounded fixture log
+		// is never used for real accounts or persisted by the application.
+		args = append(args, "-debug_keyboard", "-noxkb", "-nomodtweak")
+		defer func() {
+			if t.Failed() {
+				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
+			}
+		}()
 	}
 	cmd := exec.CommandContext(run, "/usr/bin/setpriv", args...)
 	cmd.Dir = "/"
@@ -299,6 +353,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	}
 	browserFixtureExpectColor(t, client, [3]byte{0xac, 0x68, 0x12})
 	if manual {
+		browserFixtureFocus(t, run, scope, credential, display, leaf)
 		// Click a point in the already verified page region, not the
 		// browser toolbar. The pixel oracle requires both press/release.
 		if browserRFBWrite(client, []byte{5, 1, 2, 20, 2, 20}) != nil ||
