@@ -218,3 +218,36 @@ test(manual ? 'noVNC explicit control admission sends manual input and seals aft
   expect(unexpected).toEqual([])
 })
 }
+
+test('rejected manual admission seals the page without fallback or automatic reconnect', async ({page}) => {
+  await serveViewerFixture(page)
+  const attempts: string[] = []
+  await page.routeWebSocket('**/browser/*/ws', ws => {
+    attempts.push(ws.url())
+    // No successful RFB admission. The server refuses this request.
+    void ws.close({code: 1008, reason: 'authorization denied'})
+  })
+  await page.goto(fixtureOrigin + '/browser/view')
+  await page.evaluate(() => {
+    const proto = WebSocket.prototype
+    for (const key of ['send', 'close', 'binaryType', 'onerror', 'onmessage', 'onopen', 'protocol', 'readyState']) {
+      if (Object.prototype.hasOwnProperty.call(proto, key)) continue
+      let parent = Object.getPrototypeOf(proto)
+      while (parent) {
+        const descriptor = Object.getOwnPropertyDescriptor(parent, key)
+        if (descriptor) {
+          Object.defineProperty(proto, key, descriptor)
+          break
+        }
+        parent = Object.getPrototypeOf(parent)
+      }
+    }
+  })
+  await page.getByRole('button', {name: '人工接管', exact: true}).click()
+  await page.getByRole('button', {name: '确认申请接管'}).click()
+  await expect(page.getByTestId('viewer-state')).toHaveText('连接失败或授权失效', {timeout: 15000})
+  await expect(page.getByTestId('remote-screen').locator('canvas')).toHaveCount(0)
+  await expect(page.getByRole('button', {name: '人工接管', exact: true})).toBeDisabled()
+  await expect(page.getByRole('button', {name: '连接远程画面'})).toBeDisabled()
+  expect(attempts).toEqual(['wss://browseai-fixture.invalid/browser/control/ws'])
+})

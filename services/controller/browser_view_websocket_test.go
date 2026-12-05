@@ -218,3 +218,185 @@ func TestBrowserViewWebSocketRelay(t *testing.T) {
 		})
 	}
 }
+
+// Exercise simultaneous real TLS WebSocket transports with separate
+// synthetic RFB peers. A dropped viewer must not stop its sibling or
+// another tenant. Reconnection requires a fresh admission and peer.
+func TestBrowserViewWebSocketMultiWindowRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessions, targetA, tokenA, _, tokenB := browserViewFixture(t)
+	targetB := targetA
+	targetB.Claim.ID = "00000000-0000-4000-8000-000000008810"
+	targetB.Claim.Reservation = "00000000-0000-4000-8000-000000008811"
+	targetB.Grant.Tenant = "00000000-0000-4000-8000-000000008806"
+	targetB.Grant.Profile = "00000000-0000-4000-8000-000000008812"
+	type endpoint struct {
+		gate *browserViewGate
+		server *httptest.Server
+		origin string
+		returned <-chan struct{}
+		peers chan error
+		calls atomic.Int32
+		frame []byte
+	}
+	request := []byte{3, 0, 0, 0, 0, 0, 0, 1, 0, 1}
+	makeEndpoint := func(target browserViewTarget, color byte) *endpoint {
+		t.Helper()
+		e := &endpoint{
+			peers: make(chan error, 8),
+			frame: []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, color, 0, 0, 0},
+		}
+		var err error
+		e.gate, err = newBrowserViewGate(target, sessions, func(_ context.Context, _ principal, got browserViewTarget, control bool) error {
+			if got != target || control {
+				return errBrowserNode
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(e.gate.stop)
+		e.server, e.origin, e.returned = browserWSFixtureServer(t, ctx, e.gate, func(_ context.Context, got browserViewTarget) (net.Conn, error) {
+			if got != target {
+				return nil, errBrowserNode
+			}
+			e.calls.Add(1)
+			back, peer := net.Pipe()
+			_ = peer.SetDeadline(time.Now().Add(15*time.Second))
+			go func() {
+				defer peer.Close()
+				if browserRFBFixtureExchange(peer, []byte(browserRFBVersion), []byte(browserRFBVersion)) != nil ||
+					browserRFBFixtureExchange(peer, []byte{1, 1}, []byte{1}) != nil ||
+					browserRFBFixtureExchange(peer, []byte{0, 0, 0, 0}, []byte{1}) != nil ||
+					browserRFBWrite(peer, browserRFBFixtureInit()) != nil {
+					e.peers <- errBrowserNode
+					return
+				}
+				for {
+					buf := make([]byte, len(request))
+					n, err := io.ReadFull(peer, buf)
+					if n == 0 && err == io.EOF {
+						e.peers <- nil
+						return
+					}
+					if err != nil || string(buf) != string(request) || browserRFBWrite(peer, e.frame) != nil {
+						e.peers <- errBrowserNode
+						return
+					}
+				}
+			}()
+			return back, nil
+		})
+		return e
+	}
+	a, b := makeEndpoint(targetA, 0x12), makeEndpoint(targetB, 0xa2)
+	waitReturned := func(e *endpoint) {
+		t.Helper()
+		select {
+		case <-e.returned:
+		case <-ctx.Done():
+			t.Fatal("handler failed to drain")
+		}
+	}
+	waitPeer := func(e *endpoint) {
+		t.Helper()
+		select {
+		case err := <-e.peers:
+			if err != nil {
+				t.Fatal("private peer did not drain cleanly", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("private peer did not return")
+		}
+		waitReturned(e)
+	}
+	deny := func(e *endpoint, token string) {
+		t.Helper()
+		ws, response, err := browserWSFixtureDial(ctx, e.server, e.origin, token, "", "binary")
+		if ws != nil {
+			ws.CloseNow()
+		}
+		if err == nil || response == nil || response.StatusCode != http.StatusForbidden {
+			t.Fatal("cross-tenant or revoked session admitted")
+		}
+		waitReturned(e)
+	}
+	type connection struct {
+		ws *websocket.Conn
+		client net.Conn
+	}
+	open := func(e *endpoint, token string) connection {
+		t.Helper()
+		ws, _, err := browserWSFixtureDial(ctx, e.server, e.origin, token, "", "binary")
+		if err != nil {
+			t.Fatal("viewer admission failed", err)
+		}
+		t.Cleanup(func() { _ = ws.CloseNow() })
+		client := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+		_ = client.SetDeadline(time.Now().Add(12*time.Second))
+		if browserRFBFixtureExchange(client, nil, []byte(browserRFBVersion)) != nil ||
+			browserRFBFixtureExchange(client, []byte(browserRFBVersion), []byte{1, 1}) != nil ||
+			browserRFBFixtureExchange(client, []byte{1}, []byte{0, 0, 0, 0}) != nil ||
+			browserRFBFixtureExchange(client, []byte{1}, browserRFBFixtureInit()) != nil {
+			t.Fatal("RFB handshake failed")
+		}
+		return connection{ws: ws, client: client}
+	}
+	frame := func(c connection, e *endpoint) {
+		t.Helper()
+		if browserRFBFixtureExchange(c.client, request, e.frame) != nil {
+			t.Fatal("wrong tenant frame or unaffected viewer disconnected")
+		}
+	}
+	deny(a, tokenB)
+	deny(b, tokenA)
+	if a.calls.Load() != 0 || b.calls.Load() != 0 {
+		t.Fatal("cross-tenant request allocated backend")
+	}
+	first := open(a, tokenA)
+	sibling := open(a, tokenA)
+	other := open(b, tokenB)
+	frame(first, a)
+	frame(sibling, a)
+	frame(other, b)
+	t.Log("BROWSER_MULTI_WINDOW_DUAL_TENANT_TLS_PASS")
+
+	// Close the transport abruptly rather than using a graceful RFB close.
+	_ = first.ws.CloseNow()
+	waitPeer(a)
+	frame(sibling, a)
+	frame(other, b)
+	reconnected := open(a, tokenA)
+	frame(reconnected, a)
+	if a.calls.Load() != 3 || b.calls.Load() != 1 {
+		t.Fatal("reconnect did not allocate exactly one new private peer")
+	}
+	t.Log("BROWSER_MULTI_WINDOW_FRESH_RECONNECT_PASS")
+
+	if (sessionService{store: sessions}).logout(ctx, tokenA) != nil {
+		t.Fatal("logout failed")
+	}
+	for _, c := range []connection{sibling, reconnected} {
+		var extra [1]byte
+		if n, err := c.client.Read(extra[:]); n != 0 || err == nil {
+			t.Fatal("revoked session retained a window")
+		}
+	}
+	waitPeer(a)
+	waitPeer(a)
+	deny(a, tokenA)
+	frame(other, b)
+	_ = other.ws.CloseNow()
+	waitPeer(b)
+	for _, e := range []*endpoint{a, b} {
+		e.gate.mu.Lock()
+		count := len(e.gate.views)
+		e.gate.mu.Unlock()
+		if count != 0 {
+			t.Fatal("window capacity not reclaimed")
+		}
+	}
+	t.Log("BROWSER_MULTI_WINDOW_LOGOUT_ISOLATION_PASS")
+}
