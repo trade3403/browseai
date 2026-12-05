@@ -330,11 +330,11 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	} else {
 		// Use the previously verified basic keyboard mapping. Preserve
 		// bounded diagnostics for this fixed synthetic fixture only.
-		// In pointer mode 1, x11vnc flushes Xlib input on iterations
-		// where count % input_skip != 0. A value of one bypasses
-		// that branch on every iteration. Avoid the drag/scroll
-		// optimizations, which can intercept the normal input loop.
-		args = append(args, "-noxkb", "-nomodtweak", "-pointer_mode", "1", "-input_skip", "10", "-allinput", "-nowf", "-noscr", "-noxrecord", "-debug_pointer", "-debug_keyboard")
+		// Separate RFB input/output from framebuffer scanning. Disable
+		// idle backoff and drag/scroll optimizations in this bounded
+		// synthetic integration fixture. Keep the same private socket
+		// and authenticated control gate.
+		args = append(args, "-threads", "-noxkb", "-nomodtweak", "-always_inject", "-nonap", "-nowait_bog", "-wait", "10", "-defer", "5", "-nowf", "-noscr", "-noxrecord", "-debug_pointer", "-debug_keyboard")
 		defer func() {
 			if t.Failed() {
 				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
@@ -471,9 +471,9 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		if browserRFBWrite(client, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}) != nil {
 			t.Fatal("real VNC keydown write failed")
 		}
+		browserFixtureExpectColor(t, client, [3]byte{0x29, 0x7a, 0xbc})
 		browserFixtureKeyState(t, run, scope, credential, display, leaf, true)
 		t.Log("BROWSER_REAL_CONTROL_X11_KEYDOWN_PASS")
-		browserFixtureExpectColor(t, client, [3]byte{0x29, 0x7a, 0xbc})
 		t.Log("BROWSER_REAL_CONTROL_KEYDOWN_PASS")
 		if browserRFBWrite(client, []byte{4, 0, 0, 0, 0, 0, 0, 'a'}) != nil {
 			t.Fatal("real VNC keyup write failed")
