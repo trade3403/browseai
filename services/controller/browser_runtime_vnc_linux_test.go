@@ -307,10 +307,16 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		}
 		browserFixtureExpectColor(t, client, [3]byte{0x45, 0x78, 0x23})
 		t.Log("BROWSER_REAL_CONTROL_POINTER_PASS")
-		// The fixed local page requires keydown and keyup of ASCII a.
-		if browserRFBWrite(client, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}) != nil ||
-			browserRFBWrite(client, []byte{4, 0, 0, 0, 0, 0, 0, 'a'}) != nil {
-			t.Fatal("real VNC keyboard write failed")
+		// Green also confirms that Chromium granted document focus.
+		// Wait for independent framebuffer evidence of the actual keydown
+		// before issuing keyup; never retry or synthesize DOM key events.
+		if browserRFBWrite(client, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}) != nil {
+			t.Fatal("real VNC keydown write failed")
+		}
+		browserFixtureExpectColor(t, client, [3]byte{0x29, 0x7a, 0xbc})
+		t.Log("BROWSER_REAL_CONTROL_KEYDOWN_PASS")
+		if browserRFBWrite(client, []byte{4, 0, 0, 0, 0, 0, 0, 'a'}) != nil {
+			t.Fatal("real VNC keyup write failed")
 		}
 		browserFixtureExpectColor(t, client, [3]byte{0x71, 0x3b, 0xa2})
 		t.Log("BROWSER_REAL_CONTROL_KEYBOARD_PASS")
