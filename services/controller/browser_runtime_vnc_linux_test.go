@@ -340,10 +340,13 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 			t.Fatal("private VNC directory ownership failed", err)
 		}
 		socketPath = filepath.Join(dir, "rfb.sock")
+		// X0tigervnc 1.13.1 removes AcceptCutText and SendCutText
+		// from its configuration; the RFB gate also rejects clipboard
+		// requests. Disable both IP families and desktop resizing.
 		args = []string{"-display", display, "-rfbport", "-1", "-rfbunixpath", socketPath,
 			"-rfbunixmode", "0600", "-SecurityTypes", "None", "-MaxDisconnectionTime", "3",
-			"-AcceptCutText=0", "-SendCutText=0", "-AcceptKeyEvents=1", "-AcceptPointerEvents=1",
-			"-UseSHM=0", "-CompareFB=0"}
+			"-UseIPv4=0", "-UseIPv6=0", "-AcceptSetDesktopSize=0",
+			"-AcceptKeyEvents=1", "-AcceptPointerEvents=1", "-UseSHM=0", "-CompareFB=0"}
 	} else {
 		backend, fd, err = browserFixtureVNCPair(run)
 		if err != nil {
