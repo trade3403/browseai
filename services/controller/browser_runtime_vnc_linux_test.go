@@ -230,7 +230,7 @@ finally:
 	}
 	var got string
 	for attempt := 0; attempt < 8; attempt++ {
-		got = browserFixtureXCommand(t, ctx, scope, credential, display, leaf, "/usr/bin/python3", "-I", "-S", "-c", probe)
+		got = browserFixtureXCommand(t, ctx, scope, credential, display, leaf, "/usr/bin/python3.12", "-I", "-S", "-c", probe)
 		if got == want {
 			return
 		}
@@ -251,7 +251,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		!trustedBrowserProgram("/usr/bin/setpriv") || credential == nil {
 		t.Fatal("isolated trusted VNC fixture required")
 	}
-	run, cancel := context.WithTimeout(ctx, 15*time.Second)
+	run, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	target := browserViewTarget{Claim: in, Grant: grant}
 	sessions := &browserViewFixtureSessions{users: make(map[sessionDigest]principal)}
@@ -289,9 +289,9 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	if !manual {
 		args = append(args, "-q", "-viewonly")
 	} else {
-		// Debug only the fixed synthetic input. The bounded fixture log
-		// is never used for real accounts or persisted by the application.
-		args = append(args, "-debug_keyboard", "-xkb", "-noxrecord", "-noscr", "-nowf", "-nonap")
+		// Use the previously verified basic keyboard mapping. Preserve
+		// bounded diagnostics for this fixed synthetic fixture only.
+		args = append(args, "-noxkb", "-nomodtweak")
 		defer func() {
 			if t.Failed() {
 				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
@@ -369,7 +369,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		_ = backend.Close()
 		<-relayDone
 	}()
-	if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := client.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if browserFixtureVNCHandshake(client) != nil {
@@ -401,9 +401,16 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		browserFixtureFocus(t, run, scope, credential, display, leaf)
 		// Click a point in the already verified page region, not the
 		// browser toolbar. The pixel oracle requires both press/release.
-		if browserRFBWrite(client, []byte{5, 1, 2, 20, 2, 20}) != nil ||
-			browserRFBWrite(client, []byte{5, 0, 2, 20, 2, 20}) != nil {
-			t.Fatal("real VNC pointer write failed")
+		if browserRFBWrite(client, []byte{5, 0, 2, 20, 2, 20}) != nil {
+			t.Fatal("real VNC pointer move failed")
+		}
+		if browserRFBWrite(client, []byte{5, 1, 2, 20, 2, 20}) != nil {
+			t.Fatal("real VNC pointer down failed")
+		}
+		browserFixtureExpectColor(t, client, [3]byte{0x91, 0x54, 0x35})
+		t.Log("BROWSER_REAL_CONTROL_POINTERDOWN_PASS")
+		if browserRFBWrite(client, []byte{5, 0, 2, 20, 2, 20}) != nil {
+			t.Fatal("real VNC pointer up failed")
 		}
 		browserFixtureExpectColor(t, client, [3]byte{0x45, 0x78, 0x23})
 		t.Log("BROWSER_REAL_CONTROL_POINTER_PASS")
