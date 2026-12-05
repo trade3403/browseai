@@ -281,6 +281,68 @@ finally:
 	t.Fatalf("X11 key state mismatch: got %q want %q", got, want)
 }
 
+// Reset only the isolated synthetic X display, after its input producer
+// has been reaped and its gate has been permanently sealed. Check the
+// complete core X11 key bitmap and every button representable by the RFB
+// control policy. XSync confirms delivery on this trusted connection.
+// Browser event queues are not proven empty by an X11 bitmap alone, so
+// this fixture does not authorize reuse of the old gate or runtime.
+func browserFixtureResetInput(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf string) {
+	t.Helper()
+	const probe = `import ctypes as c
+x = c.CDLL("libX11.so.6")
+xt = c.CDLL("libXtst.so.6")
+x.XOpenDisplay.argtypes = [c.c_char_p]
+x.XOpenDisplay.restype = c.c_void_p
+x.XDefaultRootWindow.argtypes = [c.c_void_p]
+x.XDefaultRootWindow.restype = c.c_ulong
+x.XQueryKeymap.argtypes = [c.c_void_p, c.c_void_p]
+x.XQueryKeymap.restype = c.c_int
+x.XQueryPointer.argtypes = [c.c_void_p, c.c_ulong, c.POINTER(c.c_ulong), c.POINTER(c.c_ulong), c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_uint)]
+x.XQueryPointer.restype = c.c_int
+x.XSync.argtypes = [c.c_void_p, c.c_int]
+x.XCloseDisplay.argtypes = [c.c_void_p]
+xt.XTestFakeKeyEvent.argtypes = [c.c_void_p, c.c_uint, c.c_int, c.c_ulong]
+xt.XTestFakeKeyEvent.restype = c.c_int
+xt.XTestFakeButtonEvent.argtypes = [c.c_void_p, c.c_uint, c.c_int, c.c_ulong]
+xt.XTestFakeButtonEvent.restype = c.c_int
+d = x.XOpenDisplay(None)
+if not d:
+    raise RuntimeError("XOpenDisplay failed")
+def state():
+    keys = (c.c_ubyte * 32)()
+    if not x.XQueryKeymap(d, keys):
+        raise RuntimeError("XQueryKeymap failed")
+    root, child = c.c_ulong(), c.c_ulong()
+    rx, ry, wx, wy, mask = c.c_int(), c.c_int(), c.c_int(), c.c_int(), c.c_uint()
+    if not x.XQueryPointer(d, x.XDefaultRootWindow(d), c.byref(root), c.byref(child), c.byref(rx), c.byref(ry), c.byref(wx), c.byref(wy), c.byref(mask)):
+        raise RuntimeError("XQueryPointer failed")
+    return keys, mask.value & 0x1f00
+try:
+    x.XSync(d, 0)
+    keys, buttons = state()
+    # Release only controls observed as physically held, never press any.
+    for code in range(8, 256):
+        if keys[code // 8] & (1 << (code % 8)):
+            if not xt.XTestFakeKeyEvent(d, code, 0, 0):
+                raise RuntimeError("key release failed")
+    for button in range(1, 6):
+        if buttons & (1 << (7 + button)):
+            if not xt.XTestFakeButtonEvent(d, button, 0, 0):
+                raise RuntimeError("button release failed")
+    x.XSync(d, 0)
+    keys, buttons = state()
+    if any(keys) or buttons:
+        raise RuntimeError("X11 input still held")
+    print("clean")
+finally:
+    x.XCloseDisplay(d)`
+	if got := browserFixtureXCommand(t, ctx, scope, credential, display, leaf, "/usr/bin/python3.12", "-I", "-S", "-c", probe); got != "clean" {
+		t.Fatalf("fixture input reset not confirmed: %q", got)
+	}
+	t.Log("BROWSER_REAL_CONTROL_X11_INPUT_RESET_PASS")
+}
+
 // Mandatory real integration fixture, never a production VNC launcher.
 // The display has already been verified against the owned desktop scope.
 // Both VNC backends run under the same isolated UID and cgroup as the
@@ -469,9 +531,9 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	go func() {
 		defer close(relayDone)
 		if manual {
-			// Never reopen or transfer this gate. Actual pressed-state
-			// reset is a separate acceptance increment; retire this
-			// synthetic runtime via the caller's verified teardown.
+			// Seal the gate once the relay drains. The caller must
+			// still reap the input producer, verify X11 cleanup, and
+			// retire the desktop; none of those is implied by EOF.
 			defer gate.stop()
 			_ = relayBrowserRFBMode(run, gate, owner, front, backend, true)
 			return
@@ -555,6 +617,16 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		browserFixtureKeyState(t, run, scope, credential, display, leaf, false)
 		t.Log("BROWSER_REAL_CONTROL_X11_KEYUP_PASS")
 		t.Log("BROWSER_REAL_CONTROL_KEYBOARD_PASS")
+
+		// Simulate a disconnected human with a key and a button still
+		// held. No client-side release is sent before logout.
+		if browserRFBWrite(client, []byte{5, 1, 2, 20, 2, 20}) != nil ||
+			browserRFBWrite(client, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}) != nil {
+			t.Fatal("real VNC held input write failed")
+		}
+		browserFixturePointerState(t, run, scope, credential, display, leaf, true)
+		browserFixtureKeyState(t, run, scope, credential, display, leaf, true)
+		t.Log("BROWSER_REAL_CONTROL_HELD_INPUT_BEFORE_REVOCATION_PASS")
 	} else {
 		t.Log("BROWSER_REAL_VNC_PIXELS_PASS")
 	}
@@ -582,6 +654,30 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		t.Fatal("VNC process did not exit after viewer revocation")
 	}
 	if manual {
+		// The relay has drained and the trusted producer has exited.
+		// Never reopen this gate, including for a valid new session.
+		gate.mu.Lock()
+		sealed := gate.stopped && gate.controller == owner && owner.dead
+		gate.mu.Unlock()
+		if !sealed {
+			t.Fatal("revoked controller was released before retirement")
+		}
+		nextToken, err := service.issueVerified(run, principal{tenantID: grant.Tenant, userID: "00000000-0000-4000-8000-000000008789", role: roleUser})
+		if err != nil {
+			t.Fatal("replacement fixture session failed", err)
+		}
+		if _, err := gate.open(run, nextToken); err == nil {
+			t.Fatal("retired control gate admitted a replacement session")
+		}
+		if conn, err := net.DialTimeout("unix", socketPath, 100*time.Millisecond); err == nil {
+			conn.Close()
+			t.Fatal("retired VNC producer still accepts connections")
+		}
+		t.Log("BROWSER_REAL_CONTROL_PRODUCER_RETIRED_PASS")
+		browserFixtureResetInput(t, run, scope, credential, display, leaf)
+		browserFixturePointerState(t, run, scope, credential, display, leaf, false)
+		browserFixtureKeyState(t, run, scope, credential, display, leaf, false)
+		t.Log("BROWSER_REAL_CONTROL_REVOKED_GATE_SEALED_PASS")
 		t.Log("BROWSER_REAL_CONTROL_REVOCATION_PASS")
 	} else {
 		t.Log("BROWSER_REAL_VNC_REVOCATION_PASS")
