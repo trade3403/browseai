@@ -12,6 +12,7 @@ import (
 )
 
 const browserViewWSPath = "/browser/view/ws"
+const browserControlWSPath = "/browser/control/ws"
 const browserViewCookie = "__Host-browseai-view"
 const browserViewWSLimit = 64 * 1024
 
@@ -25,6 +26,25 @@ type browserViewBackend func(context.Context, browserViewTarget) (net.Conn, erro
 // SameSite=Strict and Path=/, and the runtime registry must own the gate.
 // Never accept a session token from the URL, subprotocol or message body.
 func newBrowserViewWebSocketHandler(lifetime context.Context, origin string, gate *browserViewGate, backend browserViewBackend) (http.Handler, error) {
+	return newBrowserWebSocketModeHandler(lifetime, origin, gate, backend, nil)
+}
+
+// Manual control is opt-in at trusted handler construction, not via a
+// client flag. The backend must support input and the owner must provide
+// a verified input reset. This handler is not mounted in production.
+func newBrowserControlWebSocketHandler(lifetime context.Context, origin string, gate *browserViewGate, backend browserViewBackend, reset browserControlReset) (http.Handler, error) {
+	if reset == nil {
+		return nil, errBrowserNode
+	}
+	return newBrowserWebSocketModeHandler(lifetime, origin, gate, backend, reset)
+}
+
+func newBrowserWebSocketModeHandler(lifetime context.Context, origin string, gate *browserViewGate, backend browserViewBackend, reset browserControlReset) (http.Handler, error) {
+	control := reset != nil
+	path := browserViewWSPath
+	if control {
+		path = browserControlWSPath
+	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
@@ -34,7 +54,7 @@ func newBrowserViewWebSocketHandler(lifetime context.Context, origin string, gat
 	pending := make(chan struct{}, browserViewLimit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.Path != browserViewWSPath || r.URL.RawPath != "" {
+		if r.URL.Path != path || r.URL.RawPath != "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -82,10 +102,26 @@ func newBrowserViewWebSocketHandler(lifetime context.Context, origin string, gat
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		acquired := false
 		defer func() {
-			gate.revoke(view)
-			_ = gate.finishDrained(view)
+			if acquired {
+				// All later transport defers have drained before reset.
+				_ = finishBrowserControl(gate, view, reset)
+			} else {
+				gate.revoke(view)
+				_ = gate.finishDrained(view)
+			}
 		}()
+		if control {
+			approval, cancelApproval := context.WithTimeout(r.Context(), 3*time.Second)
+			err := gate.acquireControl(approval, view)
+			cancelApproval()
+			if err != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			acquired = true
+		}
 		// The explicit Origin check above is stricter than the library's
 		// default. Do not enable cross-origin or compression exceptions.
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -118,6 +154,9 @@ func newBrowserViewWebSocketHandler(lifetime context.Context, origin string, gat
 		// before the first read. Outbound RFB chunks are bounded separately.
 		ws.SetReadLimit(browserViewWSLimit)
 		defer client.Close()
+		if gate.validate(run, view, control) != nil {
+			return
+		}
 		connect, cancelConnect := context.WithTimeout(run, 3*time.Second)
 		peer, err := backend(connect, gate.target)
 		connectErr := connect.Err()
@@ -125,9 +164,9 @@ func newBrowserViewWebSocketHandler(lifetime context.Context, origin string, gat
 		if peer != nil {
 			defer peer.Close()
 		}
-		if err != nil || connectErr != nil || peer == nil || gate.validate(run, view, false) != nil {
+		if err != nil || connectErr != nil || peer == nil || gate.validate(run, view, control) != nil {
 			return
 		}
-		_ = relayBrowserRFBAdmitted(run, gate, view, client, peer)
+		_ = relayBrowserRFBMode(run, gate, view, client, peer, control)
 	}), nil
 }

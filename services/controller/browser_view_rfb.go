@@ -14,7 +14,7 @@ const browserRFBVersion = "RFB 003.008\n"
 // Never dial a client-supplied address. No listener, WebSocket upgrade or
 // production route is provided here. The caller transfers both connections.
 // Keyboard, pointer, clipboard and extension messages are denied even if a
-// user has control approval; manual input requires a later transport.
+// user has control approval; the separate control transport is opt-in.
 func relayBrowserRFB(ctx context.Context, gate *browserViewGate, token string, client, backend net.Conn) error {
 	if client != nil {
 		defer client.Close()
@@ -39,9 +39,15 @@ func relayBrowserRFB(ctx context.Context, gate *browserViewGate, token string, c
 // The caller owns the admitted view and releases it only after this
 // function returns. Both transports are closed before forwarding drains.
 func relayBrowserRFBAdmitted(ctx context.Context, gate *browserViewGate, view *browserViewConnection, client, backend net.Conn) error {
+	return relayBrowserRFBMode(ctx, gate, view, client, backend, false)
+}
+
+// Only the separately authorized control handler may select control mode.
+// It must retain the controller slot until transport drain and input reset.
+func relayBrowserRFBMode(ctx context.Context, gate *browserViewGate, view *browserViewConnection, client, backend net.Conn, control bool) error {
 	defer client.Close()
 	defer backend.Close()
-	if gate.validate(ctx, view, false) != nil {
+	if gate.validate(ctx, view, control) != nil {
 		return errBrowserNode
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -62,7 +68,7 @@ func relayBrowserRFBAdmitted(ctx context.Context, gate *browserViewGate, view *b
 			case <-view.closed:
 				return
 			case <-ticker.C:
-				if gate.validate(run, view, false) != nil {
+				if gate.validate(run, view, control) != nil {
 					return
 				}
 			}
@@ -73,9 +79,11 @@ func relayBrowserRFBAdmitted(ctx context.Context, gate *browserViewGate, view *b
 		<-watched
 	}()
 	deadline := time.Now().Add(5 * time.Second)
-	if client.SetDeadline(deadline) != nil || backend.SetDeadline(deadline) != nil ||
-		browserRFBHandshake(client, backend) != nil ||
-		client.SetDeadline(time.Time{}) != nil || backend.SetDeadline(time.Time{}) != nil {
+	if client.SetDeadline(deadline) != nil || backend.SetDeadline(deadline) != nil {
+		return errBrowserNode
+	}
+	width, height, err := browserRFBHandshakeSize(client, backend)
+	if err != nil || client.SetDeadline(time.Time{}) != nil || backend.SetDeadline(time.Time{}) != nil {
 		return errBrowserNode
 	}
 	// Backend-to-client bytes remain opaque RFB data. They are never
@@ -86,7 +94,11 @@ func relayBrowserRFBAdmitted(ctx context.Context, gate *browserViewGate, view *b
 		done <- browserRFBCopyFrames(run, gate, view, client, backend)
 	}()
 	go func() {
-		done <- browserRFBCopyRequests(run, gate, view, backend, client)
+		if control {
+			done <- browserRFBCopyControlRequests(run, gate, view, backend, client, width, height)
+		} else {
+			done <- browserRFBCopyRequests(run, gate, view, backend, client)
+		}
 	}()
 	first := <-done
 	cancel()
@@ -114,49 +126,54 @@ func browserRFBWrite(w io.Writer, p []byte) error {
 // type, and shared sessions are allowed. Authentication is performed by
 // the outer gate, not by the RFB protocol. Reject all other negotiations.
 func browserRFBHandshake(client, backend io.ReadWriter) error {
+	_, _, err := browserRFBHandshakeSize(client, backend)
+	return err
+}
+
+func browserRFBHandshakeSize(client, backend io.ReadWriter) (uint16, uint16, error) {
 	version := make([]byte, len(browserRFBVersion))
 	if _, err := io.ReadFull(backend, version); err != nil || string(version) != browserRFBVersion ||
 		browserRFBWrite(client, version) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	if _, err := io.ReadFull(client, version); err != nil || string(version) != browserRFBVersion ||
 		browserRFBWrite(backend, version) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	var security [2]byte
 	if _, err := io.ReadFull(backend, security[:]); err != nil || security != [2]byte{1, 1} ||
 		browserRFBWrite(client, security[:]) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	var choice [1]byte
 	if _, err := io.ReadFull(client, choice[:]); err != nil || choice[0] != 1 ||
 		browserRFBWrite(backend, choice[:]) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	var result [4]byte
 	if _, err := io.ReadFull(backend, result[:]); err != nil || binary.BigEndian.Uint32(result[:]) != 0 ||
 		browserRFBWrite(client, result[:]) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	if _, err := io.ReadFull(client, choice[:]); err != nil || choice[0] != 1 ||
 		browserRFBWrite(backend, choice[:]) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	var init [24]byte
 	if _, err := io.ReadFull(backend, init[:]); err != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	width, height := binary.BigEndian.Uint16(init[:2]), binary.BigEndian.Uint16(init[2:4])
 	size := binary.BigEndian.Uint32(init[20:])
 	if width == 0 || height == 0 || width > 4096 || height > 4096 || size > 4096 {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
 	name := make([]byte, int(size))
 	if _, err := io.ReadFull(backend, name); err != nil ||
 		browserRFBWrite(client, init[:]) != nil || browserRFBWrite(client, name) != nil {
-		return errBrowserNode
+		return 0, 0, errBrowserNode
 	}
-	return nil
+	return width, height, nil
 }
 
 // Allow only standard display requests. Force raw encoding, which avoids
