@@ -80,13 +80,14 @@ func browserFixtureVNCHandshake(client io.ReadWriter) error {
 	return nil
 }
 
-// Read a bounded nonincremental 64x64 region inside the synthetic page.
-// Accept split raw rectangles, reject overlapping/out-of-region rectangles,
-// and verify a known RGB value rather than treating any bytes as a picture.
+// Request the complete fixed-size synthetic desktop like a real RFB
+// viewer, but compare only the original 64x64 page region. Verify raw
+// rectangle bounds, non-overlap and complete coverage before accepting
+// the sample. No framebuffer bytes leave the isolated test.
 func browserFixtureVNCFrame(client io.ReadWriter, color [3]byte) (bool, error) {
-	const origin = 500
-	const side = 64
-	request := []byte{3, 0, 1, 244, 1, 244, 0, side, 0, side}
+	const width, height = 1536, 864
+	const origin, side = 500, 64
+	request := []byte{3, 0, 0, 0, 0, 0, 6, 0, 3, 96}
 	if browserRFBWrite(client, request) != nil {
 		return false, errBrowserNode
 	}
@@ -95,10 +96,10 @@ func browserFixtureVNCFrame(client io.ReadWriter, color [3]byte) (bool, error) {
 		return false, errBrowserNode
 	}
 	rectangles := int(binary.BigEndian.Uint16(header[2:]))
-	if rectangles == 0 || rectangles > 64 {
+	if rectangles == 0 || rectangles > 4096 {
 		return false, errBrowserNode
 	}
-	var seen [side * side]bool
+	seen := make([]bool, width*height)
 	total, matching := 0, 0
 	for i := 0; i < rectangles; i++ {
 		var rect [12]byte
@@ -107,7 +108,7 @@ func browserFixtureVNCFrame(client io.ReadWriter, color [3]byte) (bool, error) {
 		}
 		x, y := int(binary.BigEndian.Uint16(rect[:2])), int(binary.BigEndian.Uint16(rect[2:4]))
 		w, h := int(binary.BigEndian.Uint16(rect[4:6])), int(binary.BigEndian.Uint16(rect[6:8]))
-		if x < origin || y < origin || w == 0 || h == 0 || x+w > origin+side || y+h > origin+side {
+		if w == 0 || h == 0 || x+w > width || y+h > height {
 			return false, errBrowserNode
 		}
 		pixels := make([]byte, w*h*4)
@@ -116,24 +117,26 @@ func browserFixtureVNCFrame(client io.ReadWriter, color [3]byte) (bool, error) {
 		}
 		for row := 0; row < h; row++ {
 			for col := 0; col < w; col++ {
-				index := (y-origin+row)*side + x - origin + col
+				px, py := x+col, y+row
+				index := py*width + px
 				if seen[index] {
 					return false, errBrowserNode
 				}
 				seen[index] = true
 				total++
-				offset := (row*w + col) * 4
-				if pixels[offset] == color[0] && pixels[offset+1] == color[1] && pixels[offset+2] == color[2] {
-					matching++
+				if px >= origin && px < origin+side && py >= origin && py < origin+side {
+					offset := (row*w + col) * 4
+					if pixels[offset] == color[0] && pixels[offset+1] == color[1] && pixels[offset+2] == color[2] {
+						matching++
+					}
 				}
 			}
 		}
 	}
-	return total == side*side && matching*100 >= 90*side*side, nil
+	return total == width*height && matching*100 >= 90*side*side, nil
 }
 
-// Check the actual framebuffer after each input sequence. The fixture page
-// changes its background only after a complete mouse or keyboard gesture.
+// Check the actual framebuffer after each distinct trusted input transition.
 func browserFixtureExpectColor(t *testing.T, client io.ReadWriter, color [3]byte) {
 	t.Helper()
 	for attempt := 0; attempt < 10; attempt++ {
@@ -330,11 +333,11 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	} else {
 		// Use the previously verified basic keyboard mapping. Preserve
 		// bounded diagnostics for this fixed synthetic fixture only.
-		// Separate RFB input/output from framebuffer scanning. Disable
-		// idle backoff and drag/scroll optimizations in this bounded
-		// synthetic integration fixture. Keep the same private socket
-		// and authenticated control gate.
-		args = append(args, "-threads", "-noxkb", "-nomodtweak", "-always_inject", "-nonap", "-nowait_bog", "-wait", "10", "-defer", "5", "-nowf", "-noscr", "-noxrecord", "-debug_pointer", "-debug_keyboard")
+		// inetd uses the established single-threaded handshake path.
+		// Process available input eagerly and regularly refresh the
+		// X11 framebuffer without drag/scroll heuristics. No remote
+		// commands or additional listeners are enabled.
+		args = append(args, "-noxkb", "-nomodtweak", "-always_inject", "-input_eagerly", "-nonap", "-nowait_bog", "-wait", "10", "-defer", "5", "-nowf", "-noscr", "-noxrecord", "-fixscreen", "X=1", "-debug_pointer", "-debug_keyboard")
 		defer func() {
 			if t.Failed() {
 				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
