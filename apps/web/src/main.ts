@@ -1,4 +1,9 @@
 import {createApp} from 'vue'
 import App from './App.vue'
 import './style.css'
-createApp(App).mount('#app')
+// Keep the existing mock workspace separate from the authenticated viewer.
+if (window.location.pathname === '/browser/view') {
+  void import('./components/RemoteBrowserView.vue').then(({default: View}) => createApp(View).mount('#app'))
+} else {
+  createApp(App).mount('#app')
+}

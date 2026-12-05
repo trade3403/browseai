@@ -89,6 +89,14 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_repair_reserver NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_repair_human NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_stage_human NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_allocator NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_quota_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_reconciler NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_profile_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_record_reader NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_record_writer NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_node NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0001_initial.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/fixtures.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/isolation.sql
@@ -131,6 +139,28 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0032_github_stage_human.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0033_github_stage_handoff.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0034_github_repair_handoff.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0035_browser_identity.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0036_browser_reservations.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0037_browser_session_quota.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0038_browser_quota_operator.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0039_browser_release.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0041_browser_profile_check.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0041_browser_profile_check.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0039_browser_release.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0038_browser_quota_operator.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0037_browser_session_quota.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0036_browser_reservations.down.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0035_browser_identity.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0034_github_repair_handoff.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0033_github_stage_handoff.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0032_github_stage_human.down.sql
@@ -209,6 +239,17 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0032_github_stage_human.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0033_github_stage_handoff.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0034_github_repair_handoff.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0035_browser_identity.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0036_browser_reservations.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0037_browser_session_quota.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0038_browser_quota_operator.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0039_browser_release.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0040_browser_profile_claim.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0041_browser_profile_check.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0042_browser_profile_record_heads.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
@@ -242,8 +283,63 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_stage_human LOGIN PASSWORD 'ci-stage-human-only'"
           export BROWSEAI_TEST_REPAIR_HUMAN_DSN="postgres://browseai_repair_human:ci-repair-human-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           export BROWSEAI_TEST_STAGE_HUMAN_DSN="postgres://browseai_stage_human:ci-stage-human-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_operator LOGIN PASSWORD 'ci-browser-operator-only'"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_node LOGIN PASSWORD 'ci-browser-node-only'"
+          export BROWSEAI_TEST_BROWSER_OPERATOR_DSN="postgres://browseai_browser_operator:ci-browser-operator-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_allocator LOGIN PASSWORD 'ci-browser-allocator-only'"
+          export BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN="postgres://browseai_browser_allocator:ci-browser-allocator-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_quota_operator LOGIN PASSWORD 'ci-browser-quota-only'"
+          export BROWSEAI_TEST_BROWSER_QUOTA_DSN="postgres://browseai_browser_quota_operator:ci-browser-quota-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_reconciler LOGIN PASSWORD 'ci-browser-reconciler-only'"
+          export BROWSEAI_TEST_BROWSER_RECONCILER_DSN="postgres://browseai_browser_reconciler:ci-browser-reconciler-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_profile_operator LOGIN PASSWORD 'ci-browser-profile-only'"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_record_reader LOGIN PASSWORD 'ci-browser-record-reader-only'"
+          psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_browser_record_writer LOGIN PASSWORD 'ci-browser-record-writer-only'"
+          export BROWSEAI_TEST_BROWSER_RECORD_WRITER_DSN="postgres://browseai_browser_record_writer:ci-browser-record-writer-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          export BROWSEAI_TEST_BROWSER_RECORD_READER_DSN="postgres://browseai_browser_record_reader:ci-browser-record-reader-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          export BROWSEAI_TEST_BROWSER_PROFILE_DSN="postgres://browseai_browser_profile_operator:ci-browser-profile-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          export BROWSEAI_TEST_BROWSER_NODE_DSN="postgres://browseai_browser_node:ci-browser-node-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           cd services/controller
-          go test -mod=readonly -race -coverprofile=coverage.out -count=1 -v ./...
+          go test -mod=readonly -race -covermode=atomic -coverprofile=coverage.out -count=1 -v ./...
+          # Measure the same mandatory privileged tests already run by backend.
+          # Keep DB tests unprivileged; execute only the two synthetic fixtures as root.
+          coverage_dir="$(mktemp -d)"
+          trap 'rm -rf "$coverage_dir"' EXIT
+          go test -mod=readonly -race -covermode=atomic -cover -c -o "$coverage_dir/controller.test" .
+          sudo env BROWSEAI_REQUIRE_UID_TEST=1 "$coverage_dir/controller.test" -test.run '^TestBrowserRuntime(RealUIDIsolation|RealCgroupLifecycle)$' -test.v -test.count=1 -test.coverprofile="$coverage_dir/runtime.out"
+          # Combine actual execution counts, refusing differing source/block sets.
+          python3 - coverage.out "$coverage_dir/runtime.out" <<'PY'
+          import pathlib
+          import sys
+
+          def load(path):
+              rows = pathlib.Path(path).read_text().splitlines()
+              if not rows or rows[0] != 'mode: atomic':
+                  raise SystemExit('expected atomic coverage: ' + path)
+              blocks = {}
+              for row in rows[1:]:
+                  location, statements, count = row.rsplit(' ', 2)
+                  key = (location, int(statements))
+                  value = int(count)
+                  # Go emits valid zero-statement blocks for empty bodies.
+                  if key[1] < 0 or value < 0:
+                      raise SystemExit('invalid coverage block')
+                  blocks[key] = blocks.get(key, 0) + value
+              if not blocks:
+                  raise SystemExit('empty coverage profile')
+              return blocks
+
+          regular, privileged = map(load, sys.argv[1:])
+          if regular.keys() != privileged.keys():
+              raise SystemExit('coverage source/block mismatch')
+          if not any(privileged.values()):
+              raise SystemExit('privileged tests produced no coverage')
+          combined = ['mode: atomic']
+          for (location, statements), count in sorted(regular.items()):
+              combined.append(f'{location} {statements} {count + privileged[(location, statements)]}')
+          pathlib.Path(sys.argv[1]).write_text('\n'.join(combined) + '\n')
+          print('Merged actual unprivileged and privileged coverage profiles')
+          PY
           go tool cover -func=coverage.out | tee coverage-summary.txt
           awk '/^total:/ { found=1; if (($NF+0)<75) exit 1 } END { if (!found) exit 1 }' coverage-summary.txt
   schema:
@@ -278,6 +374,44 @@ jobs:
       - run: go vet -mod=readonly ./...
       - run: go test -race -mod=readonly ./...
       - run: go build ./...
+      - name: Verify real Linux runtime UID isolation
+        run: |
+          bin="$(mktemp /tmp/browseai-isolation.XXXXXX)"
+          trap 'rm -f "$bin"' EXIT
+          go test -mod=readonly -c -o "$bin" .
+          sudo env BROWSEAI_REQUIRE_UID_TEST=1 "$bin" -test.run '^TestBrowserRuntime(RealUIDIsolation|RealCgroupLifecycle)$' -test.v -test.count=1
+      - name: Provision trusted Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils iproute2 x11vnc xdotool tigervnc-scraping-server
+          for path in /usr/bin/Xvfb /usr/bin/xauth /usr/bin/xvfb-run /usr/bin/xwininfo /usr/bin/setpriv /usr/bin/x11vnc /usr/bin/xdotool /usr/bin/X0tigervnc; do
+            test -x "$path"
+            namei -l "$path"
+          done
+      - name: Verify real Chromium, Xvfb, VNC and manual input lifecycle
+        run: |
+          work="$(mktemp -d "$RUNNER_TEMP/browseai-desktop.XXXXXX")"
+          deps="$(sudo mktemp -d /var/lib/browseai-desktop-deps.XXXXXX)"
+          trap 'sudo rm -rf -- "$deps"; rm -rf -- "$work"' EXIT
+          # Never bless or execute the image's world-writable Chrome tree.
+          # Fetch a fresh official package over HTTPS into root-only storage.
+          sudo /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 --output "$deps/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          test "$(sudo dpkg-deb -f "$deps/chrome.deb" Package)" = google-chrome-stable
+          test "$(sudo dpkg-deb -f "$deps/chrome.deb" Architecture)" = amd64
+          sudo dpkg-deb -x "$deps/chrome.deb" "$deps/root"
+          sudo test -x "$deps/root/opt/google/chrome/chrome"
+          test -z "$(sudo find "$deps/root/opt" ! -type l \( ! -uid 0 -o -perm /022 \) -print -quit)"
+          go test -mod=readonly -c -o "$work/controller.test" .
+          sudo /usr/bin/unshare --mount --net --propagation private -- /usr/bin/bash -eu -c '
+            /usr/bin/mount --bind "$2/root/opt" /opt
+            /usr/bin/mount -o remount,bind,ro,nosuid,nodev /opt
+            namei -l /opt/google/chrome/chrome
+            /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+            /usr/bin/install -d -m 1777 /tmp/.X11-unix
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 BROWSEAI_REQUIRE_DESKTOP_TEST=1 "$1" -test.run "^TestBrowserRuntimeRealDesktop$" -test.v -test.count=1 -test.timeout=90s
+          ' fixture "$work/controller.test" "$deps"
+
   web:
     runs-on: ubuntu-24.04
     defaults:
