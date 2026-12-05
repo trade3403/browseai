@@ -153,35 +153,40 @@ func browserFixtureExpectColor(t *testing.T, client io.ReadWriter, color [3]byte
 // the isolated fixture, rather than relying on a DOM focus indication.
 // This helper only queries and focuses the known synthetic window. All
 // key and pointer events must still traverse the authorized RFB relay.
+func browserFixtureXCommand(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf, program string, args ...string) string {
+	t.Helper()
+	if !trustedBrowserProgram(program) || !trustedBrowserProgram("/usr/bin/setpriv") {
+		t.Fatal("trusted X11 helper unavailable")
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, "/usr/bin/setpriv", append([]string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", program}, args...)...)
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf, "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
+	var output browserDesktopFixtureLog
+	cmd.Stdout, cmd.Stderr = &output, &output
+	cmd.WaitDelay = time.Second
+	scope.mu.Lock()
+	if scope.dir == nil || scope.stopConfirmed || !scope.supervised || probe.Err() != nil {
+		scope.mu.Unlock()
+		t.Fatal("X11 probe scope unavailable")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential, UseCgroupFD: true, CgroupFD: int(scope.dir.Fd())}
+	err := cmd.Start()
+	scope.mu.Unlock()
+	if err != nil {
+		t.Fatal("contained X11 helper failed to start", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("X11 helper failed: %v: %q", err, output.String())
+	}
+	return strings.TrimSpace(output.String())
+}
+
 func browserFixtureFocus(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf string) {
 	t.Helper()
-	if !trustedBrowserProgram("/usr/bin/xdotool") {
-		t.Fatal("trusted X11 focus helper unavailable")
-	}
 	run := func(args ...string) string {
-		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(probe, "/usr/bin/setpriv", append([]string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/xdotool"}, args...)...)
-		cmd.Dir = "/"
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + leaf, "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
-		var output browserDesktopFixtureLog
-		cmd.Stdout, cmd.Stderr = &output, &output
-		cmd.WaitDelay = time.Second
-		scope.mu.Lock()
-		if scope.dir == nil || scope.stopConfirmed || !scope.supervised || probe.Err() != nil {
-			scope.mu.Unlock()
-			t.Fatal("X11 focus scope unavailable")
-		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential, UseCgroupFD: true, CgroupFD: int(scope.dir.Fd())}
-		err := cmd.Start()
-		scope.mu.Unlock()
-		if err != nil {
-			t.Fatal("contained X11 focus helper failed to start", err)
-		}
-		if err := cmd.Wait(); err != nil {
-			t.Fatalf("X11 focus helper failed: %v: %q", err, output.String())
-		}
-		return strings.TrimSpace(output.String())
+		return browserFixtureXCommand(t, ctx, scope, credential, display, leaf, "/usr/bin/xdotool", args...)
 	}
 	window := run("search", "--onlyvisible", "--name", "^BrowseAI desktop fixture")
 	if id, err := strconv.ParseUint(window, 10, 32); err != nil || id == 0 {
@@ -192,6 +197,46 @@ func browserFixtureFocus(t *testing.T, ctx context.Context, scope *browserRuntim
 		t.Fatalf("X11 focus mismatch: got %q want %q", focused, window)
 	}
 	t.Log("BROWSER_REAL_CONTROL_X11_FOCUS_PASS")
+}
+
+// Read the physical X server key bitmap without injecting or releasing any
+// input. The only observed key belongs to the fixed synthetic fixture.
+func browserFixtureKeyState(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf string, down bool) {
+	t.Helper()
+	const probe = `import ctypes as c
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.argtypes = [c.c_char_p]
+x.XOpenDisplay.restype = c.c_void_p
+x.XKeysymToKeycode.argtypes = [c.c_void_p, c.c_ulong]
+x.XKeysymToKeycode.restype = c.c_ubyte
+x.XQueryKeymap.argtypes = [c.c_void_p, c.c_void_p]
+x.XQueryKeymap.restype = c.c_int
+x.XCloseDisplay.argtypes = [c.c_void_p]
+d = x.XOpenDisplay(None)
+if not d:
+    raise RuntimeError("XOpenDisplay failed")
+try:
+    code = x.XKeysymToKeycode(d, 0x61)
+    if not code:
+        raise RuntimeError("fixture key not mapped")
+    keys = (c.c_ubyte * 32)()
+    x.XQueryKeymap(d, keys)
+    print("down" if keys[code // 8] & (1 << (code % 8)) else "up")
+finally:
+    x.XCloseDisplay(d)`
+	want := "up"
+	if down {
+		want = "down"
+	}
+	var got string
+	for attempt := 0; attempt < 8; attempt++ {
+		got = browserFixtureXCommand(t, ctx, scope, credential, display, leaf, "/usr/bin/python3", "-I", "-S", "-c", probe)
+		if got == want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("X11 key state mismatch: got %q want %q", got, want)
 }
 
 // Mandatory real integration fixture, never a production VNC launcher.
@@ -238,15 +283,15 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 
 	var diagnostics browserDesktopFixtureLog
 	args := []string{"--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
-		"/usr/bin/x11vnc", "-inetd", "-q", "-nopw", "-norc", "-safer", "-nocmds",
+		"/usr/bin/x11vnc", "-inetd", "-nopw", "-norc", "-safer", "-nocmds",
 		"-nosel", "-nobell", "-nocursor", "-noshm", "-noxdamage", "-rfbversion", "3.8",
 		"-display", display, "-auth", filepath.Join(leaf, "Xauthority")}
 	if !manual {
-		args = append(args, "-viewonly")
+		args = append(args, "-q", "-viewonly")
 	} else {
 		// Debug only the fixed synthetic input. The bounded fixture log
 		// is never used for real accounts or persisted by the application.
-		args = append(args, "-debug_keyboard", "-noxkb", "-nomodtweak")
+		args = append(args, "-debug_keyboard", "-xkb", "-noxrecord", "-noscr", "-nowf", "-nonap")
 		defer func() {
 			if t.Failed() {
 				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
@@ -362,17 +407,22 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		}
 		browserFixtureExpectColor(t, client, [3]byte{0x45, 0x78, 0x23})
 		t.Log("BROWSER_REAL_CONTROL_POINTER_PASS")
+		browserFixtureKeyState(t, run, scope, credential, display, leaf, false)
 		// Green also confirms that Chromium granted document focus.
 		// Wait for independent framebuffer evidence of the actual keydown
 		// before issuing keyup; never retry or synthesize DOM key events.
 		if browserRFBWrite(client, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}) != nil {
 			t.Fatal("real VNC keydown write failed")
 		}
+		browserFixtureKeyState(t, run, scope, credential, display, leaf, true)
+		t.Log("BROWSER_REAL_CONTROL_X11_KEYDOWN_PASS")
 		browserFixtureExpectColor(t, client, [3]byte{0x29, 0x7a, 0xbc})
 		t.Log("BROWSER_REAL_CONTROL_KEYDOWN_PASS")
 		if browserRFBWrite(client, []byte{4, 0, 0, 0, 0, 0, 0, 'a'}) != nil {
 			t.Fatal("real VNC keyup write failed")
 		}
+		browserFixtureKeyState(t, run, scope, credential, display, leaf, false)
+		t.Log("BROWSER_REAL_CONTROL_X11_KEYUP_PASS")
 		browserFixtureExpectColor(t, client, [3]byte{0x71, 0x3b, 0xa2})
 		t.Log("BROWSER_REAL_CONTROL_KEYBOARD_PASS")
 	} else {
