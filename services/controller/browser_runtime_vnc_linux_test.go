@@ -199,6 +199,45 @@ func browserFixtureFocus(t *testing.T, ctx context.Context, scope *browserRuntim
 	t.Log("BROWSER_REAL_CONTROL_X11_FOCUS_PASS")
 }
 
+// Read the X server pointer mask without injecting or releasing any input.
+// Check actual position and button state independently of Chromium's DOM.
+func browserFixturePointerState(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf string, down bool) {
+	t.Helper()
+	const probe = `import ctypes as c
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.argtypes = [c.c_char_p]
+x.XOpenDisplay.restype = c.c_void_p
+x.XDefaultRootWindow.argtypes = [c.c_void_p]
+x.XDefaultRootWindow.restype = c.c_ulong
+x.XQueryPointer.argtypes = [c.c_void_p, c.c_ulong, c.POINTER(c.c_ulong), c.POINTER(c.c_ulong), c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_int), c.POINTER(c.c_uint)]
+x.XQueryPointer.restype = c.c_int
+x.XCloseDisplay.argtypes = [c.c_void_p]
+d = x.XOpenDisplay(None)
+if not d:
+    raise RuntimeError("XOpenDisplay failed")
+try:
+    root, child = c.c_ulong(), c.c_ulong()
+    rx, ry, wx, wy, mask = c.c_int(), c.c_int(), c.c_int(), c.c_int(), c.c_uint()
+    if not x.XQueryPointer(d, x.XDefaultRootWindow(d), c.byref(root), c.byref(child), c.byref(rx), c.byref(ry), c.byref(wx), c.byref(wy), c.byref(mask)):
+        raise RuntimeError("XQueryPointer failed")
+    print(rx.value, ry.value, "down" if mask.value & 256 else "up")
+finally:
+    x.XCloseDisplay(d)`
+	want := "532 532 up"
+	if down {
+		want = "532 532 down"
+	}
+	var got string
+	for attempt := 0; attempt < 8; attempt++ {
+		got = browserFixtureXCommand(t, ctx, scope, credential, display, leaf, "/usr/bin/python3.12", "-I", "-S", "-c", probe)
+		if got == want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("X11 pointer state mismatch: got %q want %q", got, want)
+}
+
 // Read the physical X server key bitmap without injecting or releasing any
 // input. The only observed key belongs to the fixed synthetic fixture.
 func browserFixtureKeyState(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, display, leaf string, down bool) {
@@ -291,7 +330,7 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 	} else {
 		// Use the previously verified basic keyboard mapping. Preserve
 		// bounded diagnostics for this fixed synthetic fixture only.
-		args = append(args, "-noxkb", "-nomodtweak")
+		args = append(args, "-noxkb", "-nomodtweak", "-pointer_mode", "1", "-input_skip", "1", "-allinput", "-debug_pointer", "-debug_keyboard")
 		defer func() {
 			if t.Failed() {
 				t.Logf("synthetic VNC diagnostics: %q", diagnostics.String())
@@ -407,11 +446,15 @@ func verifyBrowserRealVNC(t *testing.T, ctx context.Context, scope *browserRunti
 		if browserRFBWrite(client, []byte{5, 1, 2, 20, 2, 20}) != nil {
 			t.Fatal("real VNC pointer down failed")
 		}
+		browserFixturePointerState(t, run, scope, credential, display, leaf, true)
+		t.Log("BROWSER_REAL_CONTROL_X11_POINTERDOWN_PASS")
 		browserFixtureExpectColor(t, client, [3]byte{0x91, 0x54, 0x35})
 		t.Log("BROWSER_REAL_CONTROL_POINTERDOWN_PASS")
 		if browserRFBWrite(client, []byte{5, 0, 2, 20, 2, 20}) != nil {
 			t.Fatal("real VNC pointer up failed")
 		}
+		browserFixturePointerState(t, run, scope, credential, display, leaf, false)
+		t.Log("BROWSER_REAL_CONTROL_X11_POINTERUP_PASS")
 		browserFixtureExpectColor(t, client, [3]byte{0x45, 0x78, 0x23})
 		t.Log("BROWSER_REAL_CONTROL_POINTER_PASS")
 		browserFixtureKeyState(t, run, scope, credential, display, leaf, false)
