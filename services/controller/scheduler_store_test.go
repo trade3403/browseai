@@ -143,6 +143,53 @@ func TestPostgresSchedulerStoreIntegration(t *testing.T) {
 	if fence == 0 {
 		t.Fatal("missing durable winner")
 	}
+	// A new service object observes the durable record after a simulated
+	// process restart; no retry or lease renewal is performed.
+	reopened := schedulerStore{db: worker}
+	if got, err := reopened.inspectReservation(ctx, first); err != nil || got.Outcome != "held" || got.Fence != fence {
+		t.Fatal("durable reservation not found", got, err)
+	}
+	missing := first
+	missing.ProjectID = id()
+	if got, err := reopened.inspectReservation(ctx, missing); err != nil || got.Outcome != "unknown" {
+		t.Fatal("foreign project disclosed reservation", got, err)
+	}
+	exec("UPDATE browseai.leases SET expires_at=clock_timestamp()-interval '1 second' WHERE fence=$1", fence)
+	if got, err := reopened.inspectReservation(ctx, first); err != nil || got.Outcome != "expired" || got.Fence != fence {
+		t.Fatal("expired reservation not retained", got, err)
+	}
+	// The snapshot includes all blocking rows, even expired fences.
+	snapshot, err := reopened.snapshot(ctx)
+	if err != nil {
+		t.Fatal("snapshot failed", err)
+	}
+	seen := 0
+	for _, e := range snapshot {
+		if e.TenantID != tenant {
+			continue
+		}
+		seen++
+		if e.Eligible || (e.Task.ID == first.TaskID && !e.LeaseHeld) {
+			t.Fatal("incomplete stage plan or missing lease in snapshot")
+		}
+	}
+	if seen != 4 {
+		t.Fatal("incomplete fixture snapshot", seen)
+	}
+	exec("INSERT INTO browseai.stages(tenant_id,task_id,stage_id,ordinal,weight,instruction,acceptance) VALUES($1,$2,'stage',0,1,'fixture',ARRAY['gate'])", tenant, first.TaskID)
+	snapshot, err = reopened.snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range snapshot {
+		if e.Task.ID == first.TaskID {
+			found = e.Eligible && e.LeaseHeld
+		}
+	}
+	if !found {
+		t.Fatal("audited binding and complete stage plan not observed")
+	}
 	entries[0].LeaseHeld = true
 	more, err := s.reservePlanned(ctx, entries, 3)
 	if err != nil || len(more) != 2 {
@@ -162,6 +209,9 @@ func TestPostgresSchedulerStoreIntegration(t *testing.T) {
 	}
 	if old, err := s.reserve(ctx, first); err != nil || old != 0 {
 		t.Fatal("stale reservation reopened", err)
+	}
+	if got, err := reopened.inspectReservation(ctx, first); err != nil || got.Outcome != "cancelled" || got.Fence != fence {
+		t.Fatal("cancellation history unavailable", got, err)
 	}
 	first.Revision++
 	if fresh, err := s.reserve(ctx, first); err != nil || fresh <= fence {
