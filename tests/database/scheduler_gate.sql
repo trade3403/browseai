@@ -113,7 +113,38 @@ SET LOCAL SESSION AUTHORIZATION browseai_app;
 UPDATE browseai.tasks SET state='READY',revision=1 WHERE id='00000000-0000-4000-8000-000000008803';
 UPDATE browseai.tasks SET state='AWAIT_APPROVAL',revision=2 WHERE id='00000000-0000-4000-8000-000000008803';
 RESET SESSION AUTHORIZATION;
+-- Owner shortens the fixture deadline; the scheduler must not revive it
+-- after expiry or accept the same original deadline twice.
+UPDATE browseai.leases SET expires_at=clock_timestamp()+interval '10 seconds'
+ WHERE tenant_id='00000000-0000-4000-8000-000000008801';
+SELECT fence AS renewal_fence,expires_at AS renewal_old FROM browseai.leases
+ WHERE tenant_id='00000000-0000-4000-8000-000000008801' \gset
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+DO $$ BEGIN
+    BEGIN
+        UPDATE browseai.leases SET expires_at=clock_timestamp()+interval '60 seconds'
+          WHERE tenant_id='00000000-0000-4000-8000-000000008801';
+        RAISE EXCEPTION 'legacy renewal bypassed gate';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler renewal admission required' THEN RAISE; END IF;
+    END;
+END $$;
+RESET SESSION AUTHORIZATION;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SELECT 1 / CASE WHEN browseai.renew_scheduler_lease('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',1,:renewal_fence,:'renewal_old') IS NULL THEN 1 ELSE 0 END;
+SELECT 1 / CASE WHEN browseai.renew_scheduler_lease('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',2,:renewal_fence,:'renewal_old')>:'renewal_old'::timestamptz THEN 1 ELSE 0 END;
+SELECT 1 / CASE WHEN browseai.renew_scheduler_lease('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',2,:renewal_fence,:'renewal_old') IS NULL THEN 1 ELSE 0 END;
+RESET SESSION AUTHORIZATION;
 UPDATE browseai.leases SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id='00000000-0000-4000-8000-000000008801';
+SELECT expires_at AS renewal_expired FROM browseai.leases
+ WHERE tenant_id='00000000-0000-4000-8000-000000008801' \gset
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SELECT 1 / CASE WHEN browseai.renew_scheduler_lease('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',2,:renewal_fence,:'renewal_expired') IS NULL THEN 1 ELSE 0 END;
+RESET SESSION AUTHORIZATION;
 SET LOCAL SESSION AUTHORIZATION browseai_app;
 DO $$ BEGIN
     BEGIN
@@ -134,3 +165,4 @@ END $$;
 ROLLBACK;
 SELECT 'SCHEDULER_UNIFIED_GATE_CUTOVER_PASS';
 SELECT 'SCHEDULER_TRANSACTION_PLAN_BINDING_PASS';
+SELECT 'SCHEDULER_RENEWAL_CAS_EXPIRY_PASS';

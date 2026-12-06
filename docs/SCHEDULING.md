@@ -48,3 +48,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第八批：事务阶段计划与实时绑定门禁
 0051 修复证据 SHA `631648c2b6cd31fa24ae48f25ca56d901103ebe1`，[Push 47682820414](https://github.com/trade3403/browseai/actions/runs/47682820414)、[PR 47682825373](https://github.com/trade3403/browseai/actions/runs/47682825373) 各 10/10，实际 SCHEDULER_UNIFIED_GATE_CUTOVER_PASS，覆盖率 77.5%–77.6%。
 0052 在统一门禁开启时对新租约及进入执行状态进行事务内阶段结构/依赖/验收检查，锁定实时 GitHub 绑定和租户；同一任务锁序列化阶段编辑，任何保留租约（包括过期）阻止修改阶段内容、删除或改变阶段数。门禁关闭保持旧模式；测试覆盖非法验收重复、无残留租约、保留期间修改、绑定禁用后的拒绝及原安全测试，待 CI。SQL 空白判断使用 PostgreSQL 字符分类，完整 Go 计划校验仍保留；该门禁不代替人工批准或签名证据。安全续租、终态可信回收、正式运行循环尚未接入，生产门禁默认关闭。
+
+## 第2阶段第九批：安全续租 CAS
+0052 证据 SHA `408bf0157cea9711c7dc39cf52d1733845ae1d69`，[Push 47684841716](https://github.com/trade3403/browseai/actions/runs/47684841716)、[PR 47684846396](https://github.com/trade3403/browseai/actions/runs/47684846396) 各 10/10，SCHEDULER_TRANSACTION_PLAN_BINDING_PASS 实际出现，覆盖率 77.5%。
+0053 门禁开启时只允许独立 scheduler 角色按当前 task revision、fence、原 expires_at 进行续租 CAS；数据库时钟确认原期限仍有效且不足30秒，延长至当前时间后60秒，不积累期限；校验阶段计划、实时审计绑定以及执行槽或对应 WAIT_CI 释放记录。暂停、失联、终态拒绝；旧入口不得延长期限或改写身份，迁移 owner 仅允许缩短期限。Go 适配器白名单增加第八个函数，未知结果仍禁止盲目重试。CI 新增真实数据库门禁下有效续租、旧 revision、重复 CAS、过期拒绝测试。等待 CI 无槽续租路径、并发续租真实竞争、续租可信快照来源和正式循环仍需后续验收；终态资源回收待实现，门禁默认关闭，不自动发送。

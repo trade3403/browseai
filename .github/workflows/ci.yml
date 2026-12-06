@@ -158,8 +158,10 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0050_scheduler_snapshot.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0051_scheduler_gate.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/scheduler_gate.sql
           python3 tests/database/scheduler_race.py
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0051_scheduler_gate.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0050_scheduler_snapshot.down.sql
@@ -274,6 +276,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0050_scheduler_snapshot.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0051_scheduler_gate.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
