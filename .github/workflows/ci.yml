@@ -162,6 +162,10 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0054_scheduler_terminal.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/scheduler_gate.sql
           python3 tests/database/scheduler_race.py
+          # Gate-on races use an isolated disposable clone; do not alter the migration fixture.
+          psql -X -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE browseai_scheduler_gate_test TEMPLATE browseai_test'
+          PGDATABASE=browseai_scheduler_gate_test python3 tests/database/scheduler_gate_race.py
+          psql -X -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE browseai_scheduler_gate_test'
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0054_scheduler_terminal.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.down.sql

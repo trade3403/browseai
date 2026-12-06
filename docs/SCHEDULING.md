@@ -56,3 +56,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第十批：终态离线对账回收
 0053 证据 SHA `628140d4040471c00d49bd414b3346fbdb8e7392`，[Push 47686696159](https://github.com/trade3403/browseai/actions/runs/47686696159)、[PR 47686700295](https://github.com/trade3403/browseai/actions/runs/47686700295) 各 10/10，实际 SCHEDULER_RENEWAL_CAS_EXPIRY_PASS，覆盖率 77.5%。
 0054 门禁开启时禁止旧应用直接删除分支租约，包括 WAIT_CI 已释放执行槽的租约。仅数据库 owner 可在离线人工核对并撤销外部执行权限后调用终态对账；精确 STOPPED/COMPLETED、revision、原 fence、已到期租约、原槽或 WAIT_CI 历史、一次性审批 ID 及独立核对记录摘要，原子写回收凭证并删除槽和租约。不接受单纯到期作为外部执行已停止的证据，SQL 不验证实际远程清理，测试使用合成核对摘要。拒绝普通运行角色、旧版本、错误 fence、缺摘要和重复调用，验证同分支新 fence。尚待 CI；无槽终态回收、并发续租和可信运行循环仍需综合验收，正式对账入口未挂载，门禁默认关闭。无自动发送。
+
+## 第2阶段第十一批：开启门禁的真实并发生命周期验收
+0054 证据 SHA `9d73511d77478be12935ee4fd2150363c585fee9`，[Push 47688460362](https://github.com/trade3403/browseai/actions/runs/47688460362)、[PR 47688465014](https://github.com/trade3403/browseai/actions/runs/47688465014) 均 10/10，实际 SCHEDULER_TERMINAL_RECONCILIATION_PASS，覆盖率 77.5%。
+新增独立 CI 测试库克隆，开启门禁后验证 WAIT_CI 释放槽但保留分支、八连接对同一到期时间 CAS 续租唯一成功、禁用绑定/旧 revision 拒绝、无槽终态仍阻断旧释放入口、四连接终态对账唯一成功、原 fence 不影响后继 fence。合成状态/审计/离线核对摘要只测试数据库事务，非真实外部执行清理。未改变生产默认门禁；待 CI 验证。下一增量为可信续租输入和有限调度运行循环，不接入自动发送。
