@@ -186,6 +186,90 @@ assert fresh.isdigit() and int(fresh) > cf
 assert cancel(c, cf, revision=1) == "f"
 assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
 print("SCHEDULER_CANCEL_REPAIR_REACQUIRE_PASS")
+# A different live reservation proceeds through the real owner-only
+# acceptance/decision SQL using synthetic evidence, not real attestation.
+j, jf = winners[2]
+next_sha = "c" * 40
+actor, verifier, key = uid(9951), uid(9952), uid(9953)
+push_id, pr_id, approval, decision = (uid(i) for i in range(9954, 9958))
+query(f"""INSERT INTO browseai.users(id,login,password_hash) VALUES('{actor}','scheduler-fixture-admin','fixture-only');
+INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES('{tenant(j)}','{actor}','platform_admin');
+UPDATE browseai.tasks SET stage_count=2,state='WAIT_CI',revision=4,code_sha='{next_sha}' WHERE id='{task(j)}';
+INSERT INTO browseai.stages(tenant_id,task_id,stage_id,ordinal,weight,instruction,acceptance)
+VALUES('{tenant(j)}','{task(j)}','first',0,1,'fixture first',ARRAY['gate']),
+('{tenant(j)}','{task(j)}','second',1,1,'fixture second',ARRAY['gate']);
+WITH a AS (
+INSERT INTO browseai.audit_logs(tenant_id,actor_id,action,resource_id,revision)
+VALUES('{tenant(j)}','{actor}','task.observe_commit','{task(j)}',4)
+RETURNING id,tenant_id,actor_id,action,resource_id,revision)
+INSERT INTO browseai.events(tenant_id,audit_id,kind,resource_id,revision)
+SELECT tenant_id,id,action,resource_id,revision FROM a;
+SELECT browseai.register_github_verifier('{tenant(j)}',{9960+j%2},{repo(j)},'{verifier}','{key}',
+decode(repeat('e5',32),'hex'),clock_timestamp()-interval '1 minute',clock_timestamp()+interval '1 day','{uid(9958)}');""")
+assert query(f"""BEGIN;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SELECT browseai.release_scheduler_wait_slot('{tenant(j)}','{task(j)}',4,{jf},'{next_sha}');
+COMMIT;""") == "t"
+query(f"""DO $$
+DECLARE e browseai.github_ci_evidence%ROWTYPE; n timestamptz:=clock_timestamp();
+BEGIN
+e.id:='{push_id}'; e.tenant_id:='{tenant(j)}'; e.project_id:='{project(j)}'; e.task_id:='{task(j)}';
+e.task_revision:=4; e.installation_id:={9960+j%2}; e.repository_id:={repo(j)};
+e.code_branch:='feat/scheduler'; e.head_sha:='{next_sha}'; e.event_type:='push';
+e.workflow_id:=99010; e.workflow_name:='fixture'; e.workflow_path:='.github/workflows/ci.yml';
+e.source_digest:=repeat('d',64); e.run_id:=99011; e.attempt:=1;
+e.job_ids:=ARRAY[99012]::bigint[]; e.required_jobs:=ARRAY['gate'];
+e.verifier_id:='{verifier}'; e.key_id:='{key}'; e.statement:=convert_to('synthetic scheduler fixture','UTF8');
+e.signature:=decode(repeat('e6',64),'hex'); e.evidence_digest:=sha256(e.statement||e.signature);
+e.observed_at:=n; e.issued_at:=n; e.expires_at:=n+interval '25 seconds'; e.created_at:=n;
+INSERT INTO browseai.github_ci_evidence SELECT (e).*;
+e.id:='{pr_id}'; e.event_type:='pull_request'; e.base_branch:='main';
+e.base_sha:=repeat('e',40); e.merge_sha:=repeat('f',40); e.pr_number:=99013;
+e.run_id:=99014; e.signature:=decode(repeat('e7',64),'hex'); e.evidence_digest:=sha256(e.statement||e.signature);
+INSERT INTO browseai.github_ci_evidence SELECT (e).*;
+IF NOT browseai.accept_github_ci('{tenant(j)}','{task(j)}',4,'{actor}','{approval}',
+'{push_id}',(SELECT evidence_digest FROM browseai.github_ci_evidence WHERE id='{push_id}'),
+'{pr_id}',e.evidence_digest,99010,repeat('d',64)) THEN RAISE EXCEPTION 'fixture acceptance failed'; END IF;
+IF NOT browseai.decide_github_stage('{tenant(j)}','{task(j)}',5,'{approval}','{actor}','{decision}','next_stage')
+THEN RAISE EXCEPTION 'fixture stage decision failed'; END IF;
+END $$;""")
+
+def next_slot(revision=6, lease_fence=jf, decision_id=decision, owner=tenant(j)):
+    return query(f"""BEGIN;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SET LOCAL lock_timeout='15s';
+SELECT browseai.reacquire_scheduler_next_slot('{owner}','{task(j)}',{revision},{lease_fence},'{decision_id}');
+COMMIT;""")
+
+assert query(f"SELECT state||':'||stage_index FROM browseai.tasks WHERE id='{task(j)}'") == "QUEUED:1"
+query(f"UPDATE browseai.leases SET expires_at=clock_timestamp()-interval '1 second' WHERE fence={jf}")
+assert next_slot() == "f"
+query(f"UPDATE browseai.leases SET expires_at=clock_timestamp()+interval '5 minutes' WHERE fence={jf}")
+assert next_slot(revision=5) == "f"
+assert next_slot(lease_fence=jf+100000) == "f"
+assert next_slot(decision_id=uid(9997)) == "f"
+assert next_slot(owner=tenant(j+1)) == "f"
+query(f"UPDATE browseai.github_repositories SET enabled=false WHERE tenant_id='{tenant(j)}' AND repository_id={repo(j)}")
+assert next_slot() == "f"
+query(f"UPDATE browseai.github_repositories SET enabled=true WHERE tenant_id='{tenant(j)}' AND repository_id={repo(j)}")
+# Fill the vacant capacity with a different project.
+used = {repo(i) for i in (n, c, j)}
+spare = next(i for i in range(6) if repo(i) not in used)
+spare_revision = int(query(f"SELECT revision FROM browseai.tasks WHERE id='{task(spare)}'"))
+spare_fence = reserve(spare, revision=spare_revision)
+assert spare_fence.isdigit()
+assert next_slot() == "f"
+assert cancel(spare, int(spare_fence), revision=spare_revision) == "t"
+deadline = query(f"SELECT expires_at::text FROM browseai.leases WHERE fence={jf}")
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    advanced = list(pool.map(lambda _: next_slot(), range(2)))
+assert sorted(advanced) == ["f", "t"], advanced
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
+assert query(f"SELECT fence FROM browseai.scheduler_slots WHERE task_id='{task(j)}'") == str(jf)
+assert query(f"SELECT expires_at::text FROM browseai.leases WHERE fence={jf}") == deadline
+assert query(f"SELECT state||':'||revision FROM browseai.tasks WHERE id='{task(j)}'") == "QUEUED:6"
+assert cancel(j, jf, revision=6) == "f"
+print("SCHEDULER_ACCEPTED_NEXT_STAGE_REACQUIRE_PASS")
 # Test-only cleanup, not an operational recovery procedure.
 query("DELETE FROM browseai.scheduler_unstarted_cancellations")
 query("DELETE FROM browseai.scheduler_wait_releases")

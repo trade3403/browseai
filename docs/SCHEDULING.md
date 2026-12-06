@@ -28,3 +28,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第三批：未启动取消与失败重占槽
 0047 证据 SHA `53f3a396bc62a60b8989f415859066f84918636c`，[Push 47672048828](https://github.com/trade3403/browseai/actions/runs/47672048828)、[PR 47672053377](https://github.com/trade3403/browseai/actions/runs/47672053377) 均 10/10；两轮真实 PostgreSQL 日志均含 SCHEDULER_WAIT_SLOT_RELEASE_FENCE_REPLAY_PASS，组合覆盖率 77.4%。
 0048 只允许当前原始 QUEUED、第一阶段、无执行历史及批准的预留原子取消，删除对应槽与租约并递增任务 revision，保留取消记录，避免旧请求重开。CI_FAILED 重新占槽要求历史 WAIT_CI 释放记录、精确失败证据、未消耗修复预算、有效原 fence 和当前绑定；不续期、不消费失败、不批准修复、不改变状态。并发重复、满容量、过期 fence、旧 revision 与跨租户测试纳入真实数据库 CI。测试中的 owner 延长租约仅模拟已有效的原租约，不是生产恢复机制。尚待本批 CI。成功 CI 后下一阶段重占槽、实际 Go 接入、旧入口容量门禁及不确定运行的可信回收仍未完成。
+
+## 第2阶段第四批：验收成功后的下一阶段重新占槽
+0048 证据 SHA `eb90d58b3215e637b2e4d4b75b73683328af7e4c`，[Push 47673862363](https://github.com/trade3403/browseai/actions/runs/47673862363)、[PR 47673866170](https://github.com/trade3403/browseai/actions/runs/47673866170) 各 10/10，组合覆盖率 77.4%，取消/失败重占槽实际数据库测试通过。
+0049 要求原 WAIT_CI 释放记录、已消费的 push/PR 验收证据、当前 next_stage 人工决策、精确任务 revision/阶段/原 fence、有效租约及当前 GitHub 绑定；只重新预留执行槽，不续期、不变更任务状态或发送。新增真实 PostgreSQL 并发重占槽、满容量、过期、错误 revision/decision/tenant、绑定禁用测试；owner 合成证据用于实际 SQL 事务测试，非真实 GitHub 签名验收。当前仍未接入 Go 运行调度器或统一旧入口容量门禁；不启用生产发送。待 CI 验证。
