@@ -15,3 +15,8 @@
 
 ### Linux 本地 Profile 目录（实验）
 仅接受可信 0700 根目录与规范 UUID 租户/Profile 标识，通过目录描述符逐级 no-follow 打开；租户和 Profile 子目录均要求当前 UID、0700。持久锁文件 0600、单硬链接、非符号链接，通过非阻塞 flock 保证同一路径本地独占。禁止运行期间删除锁 inode。该原语尚未连接控制面 claim 或启动 Chromium；同 UID 进程仍有访问能力，需后续容器/独立 UID、加密存储及可信停止证明。非 Linux 尚未支持本地运行。
+
+
+### 2026-12-06 双桌面验收与剩余门禁
+证据提交 `841a4cad7e0bbffe2462b27bc1801850192eef33`；[Push 47662880603](https://github.com/trade3403/browseai/actions/runs/47662880603)、[PR 47662885289](https://github.com/trade3403/browseai/actions/runs/47662885289) 各 10/10 通过，功能 E2E 各 14 项通过。真实双 UID、双租户 Chromium/Xvfb、跨 Xauthority 拒绝、独立 cgroup 回收及另一实例继续显示均通过。真实运行仍限合成空 profile 与隔离 CI，不代表生产登录或真实任务调度。
+本批补只读画面手动刷新（旧连接关闭后重新授权）、全屏和独立第二只读分屏；两个 pane 均使用固定同源服务端预绑定入口，不支持由客户端挑选任意租户/profile。尚待当前提交 CI；可信运行时注册表、真实授权入口/持久 profile 与生产环境验收仍不得声称完成。禁止真实账号进入 CI；不启用自动发送。

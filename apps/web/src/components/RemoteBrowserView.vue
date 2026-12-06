@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type RFB from '@novnc/novnc'
 
+const props = defineProps<{readOnlyPane?: boolean}>()
+const emit = defineEmits<{busy: [value: boolean]}>()
+const panel = ref<HTMLElement>()
+const fullscreen = ref(false)
+const fullscreenError = ref(false)
+let refreshing = false
 type ViewerState = 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'closed' | 'failed'
 type ViewerMode = 'view' | 'control'
 const state = ref<ViewerState>('idle')
@@ -17,6 +23,7 @@ let viewer: RFB | undefined
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const busy = computed(() => state.value === 'connecting' || state.value === 'connected' || state.value === 'disconnecting')
+watch(busy, value => emit('busy', value), {flush: 'sync'})
 const canStart = computed(() => secure && !busy.value && !controlAttempted.value && !confirming.value)
 const labels: Record<ViewerState, string> = {
   idle: '尚未连接',
@@ -35,12 +42,33 @@ function clearTimer() {
 function clearScreen() {
   screen.value?.replaceChildren()
 }
+function syncFullscreen() {
+  fullscreen.value = document.fullscreenElement === panel.value
+}
+async function toggleFullscreen() {
+  if (!panel.value || !document.fullscreenEnabled) return
+  fullscreenError.value = false
+  try {
+    if (document.fullscreenElement === panel.value) await document.exitFullscreen()
+    else if (!document.fullscreenElement) await panel.value.requestFullscreen()
+  } catch {
+    fullscreenError.value = true
+  }
+}
+function refreshView() {
+  if (state.value !== 'connected' || mode.value !== 'view' || controlAttempted.value) return
+  refreshing = true
+  closeView()
+}
 function finish(next: ViewerState) {
   ++generation
   clearTimer()
   viewer = undefined
   clearScreen()
   state.value = next
+  const reconnect = refreshing && next === 'closed'
+  refreshing = false
+  if (reconnect) void connect('view')
 }
 function closeView(next: 'closed' | 'failed' = 'closed') {
   clearTimer()
@@ -75,15 +103,15 @@ function closeView(next: 'closed' | 'failed' = 'closed') {
   }, 5000)
 }
 function requestControl() {
-  if (canStart.value) confirming.value = true
+  if (!props.readOnlyPane && canStart.value) confirming.value = true
 }
 function approveControl() {
-  if (!confirming.value || !secure || busy.value || controlAttempted.value) return
+  if (props.readOnlyPane || !confirming.value || !secure || busy.value || controlAttempted.value) return
   confirming.value = false
   void connect('control')
 }
 async function connect(requested: ViewerMode = 'view') {
-  if (!canStart.value || !screen.value) return
+  if (!canStart.value || !screen.value || (requested === 'control' && props.readOnlyPane)) return
   mode.value = requested
   if (requested === 'control') controlAttempted.value = true
   const id = ++generation
@@ -132,6 +160,7 @@ async function connect(requested: ViewerMode = 'view') {
   }
 }
 function dispose() {
+  refreshing = false
   ++generation
   clearTimer()
   const previous = viewer
@@ -147,18 +176,22 @@ function dispose() {
   clearScreen()
   state.value = 'closed'
 }
-onMounted(() => window.addEventListener('pagehide', dispose))
+onMounted(() => {
+  window.addEventListener('pagehide', dispose)
+  document.addEventListener('fullscreenchange', syncFullscreen)
+})
 onBeforeUnmount(() => {
   window.removeEventListener('pagehide', dispose)
+  document.removeEventListener('fullscreenchange', syncFullscreen)
   dispose()
 })
 </script>
 
 <template>
-  <main class="remote-view">
+  <section ref="panel" class="remote-view" :class="{'readonly-pane': readOnlyPane}">
     <header class="view-header">
       <div>
-        <h1>远程浏览器 · noVNC</h1>
+        <h1>{{ readOnlyPane ? '第二只读窗口' : '远程浏览器 · noVNC' }}</h1>
         <p>默认只读查看；人工接管需明确确认和服务端授权</p>
       </div>
       <span role="status" data-testid="viewer-state">{{ statusLabel }}</span>
@@ -166,9 +199,12 @@ onBeforeUnmount(() => {
     <div class="view-controls">
       <button :disabled="!canStart" @click="connect()">连接远程画面</button>
       <button :disabled="state !== 'connecting' && state !== 'connected'" @click="closeView()">{{ mode === 'control' && busy ? '结束接管' : '断开连接' }}</button>
-      <button :disabled="!canStart" @click="requestControl">人工接管</button>
+      <button v-if="!readOnlyPane" :disabled="!canStart" @click="requestControl">人工接管</button>
+      <button :disabled="state !== 'connected' || mode !== 'view'" @click="refreshView">刷新只读画面</button>
+      <button v-if="secure" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
       <a href="/">返回模拟工作台</a>
     </div>
+    <p v-if="fullscreenError" role="alert">浏览器拒绝全屏请求。</p>
     <section v-if="confirming" class="control-confirm" role="group" aria-label="人工接管确认">
       <p>接管后键盘和鼠标将发送到远程浏览器。只允许人工操作，不自动发送消息；服务端仍须授权。</p>
       <button @click="approveControl">确认申请接管</button>
@@ -181,11 +217,14 @@ onBeforeUnmount(() => {
     <p v-if="controlAttempted && !busy" role="status">本次接管已结束或未获授权。请从可信入口重新获得授权，不自动重连。</p>
     <div ref="screen" class="view-screen" data-testid="remote-screen" :aria-label="state === 'connected' && mode === 'control' ? '人工接管远程浏览器画面' : '只读远程浏览器画面'" />
     <p class="view-note">画面仅在内存中显示；不录屏、不保存聊天正文或键盘输入。</p>
-  </main>
+  </section>
 </template>
 
 <style scoped>
 .remote-view { min-height: 100vh; background: #101923; color: #e5edf5; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; }
+.remote-view { min-width: 0; }
+.remote-view:fullscreen { width: 100%; height: 100%; overflow: auto; }
+.remote-view:fullscreen .view-screen { flex: 1; height: auto; }
 .view-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .view-header h1 { font-size: 22px; margin: 0 0 6px; }
 .view-header p, .view-note { color: #a9bbca; margin: 0; }

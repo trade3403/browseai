@@ -78,6 +78,7 @@ test(manual ? 'noVNC explicit control admission sends manual input and seals aft
       return
     }
     let phase = 0
+    let localFrameSent = false
     let pending = Buffer.alloc(0)
     const fail = (reason: string) => {
       unexpected.push(reason)
@@ -136,7 +137,8 @@ test(manual ? 'noVNC explicit control admission sends manual input and seals aft
         }
         if (kind === 4 || kind === 5) input.push(Array.from(pending.subarray(0, length)))
         pending = pending.subarray(length)
-        if (kind === 3 && !frameSent) {
+        if (kind === 3 && !localFrameSent) {
+          localFrameSent = true
           frameSent = true
           ws.send(frame)
         }
@@ -206,6 +208,30 @@ test(manual ? 'noVNC explicit control admission sends manual input and seals aft
     await expect.poll(() => input.some(m => m[0] === 4 && m[1] === 1)).toBe(true)
     await expect.poll(() => input.some(m => m[0] === 4 && m[1] === 0)).toBe(true)
   }
+  if (!manual) {
+    await page.getByRole('button', {name: '全屏', exact: true}).click()
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true)
+    await page.getByRole('button', {name: '退出全屏'}).click()
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
+    await page.getByRole('button', {name: '刷新只读画面'}).click()
+    await expect.poll(() => connected).toBe(2)
+    await expect(page.getByTestId('viewer-state')).toHaveText('已连接 · 只读')
+    await expect(canvas).toBeVisible()
+    await page.getByRole('button', {name: '开启分屏'}).click()
+    await expect(page.getByTestId('workspace-panes')).toHaveClass(/split/)
+    const second = page.getByRole('heading', {name: '第二只读窗口'}).locator('../..').locator('..')
+    await expect(second.getByRole('button', {name: '人工接管', exact: true})).toHaveCount(0)
+    await second.getByRole('button', {name: '连接远程画面'}).click()
+    await expect.poll(() => connected).toBe(3)
+    await expect(second.getByTestId('viewer-state')).toHaveText('已连接 · 只读')
+    await expect(second.getByTestId('remote-screen').locator('canvas')).toBeVisible()
+    await expect(page.getByRole('button', {name: '关闭分屏'})).toBeDisabled()
+    await second.getByRole('button', {name: '断开连接'}).click()
+    await expect(second.getByTestId('viewer-state')).toHaveText('连接已断开')
+    await page.getByRole('button', {name: '关闭分屏'}).click()
+    await expect(page.getByTestId('viewer-state')).toHaveText('已连接 · 只读')
+    await expect(canvas).toBeVisible()
+  }
   await page.getByRole('button', {name: manual ? '结束接管' : '断开连接'}).click()
   await expect(page.getByTestId('viewer-state')).toHaveText('连接已断开', {timeout: 10000})
   if (manual) {
@@ -214,7 +240,7 @@ test(manual ? 'noVNC explicit control admission sends manual input and seals aft
   }
   await expect(canvas).toHaveCount(0)
   await expect.poll(() => closed).toBe(true)
-  expect(connected).toBe(1)
+  expect(connected).toBe(manual ? 1 : 3)
   expect(unexpected).toEqual([])
 })
 }
