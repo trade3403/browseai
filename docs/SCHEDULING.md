@@ -40,3 +40,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第六批：可信快照与只读预留对账
 证据 SHA `33329852fa74009477868d7a186cf047136e270a`，[Push 47677540722](https://github.com/trade3403/browseai/actions/runs/47677540722)、[PR 47677544658](https://github.com/trade3403/browseai/actions/runs/47677544658) 均 10/10，真实 Go/PostgreSQL 适配器测试通过，覆盖率 77.6%。
 0050 新增仅 scheduler 角色可调用的有界完整任务快照与精确预留观察函数，不输出指令正文或凭证；超过 10000 行拒绝整个快照，默认中性优先级，使用创建时间。快照检查已审计绑定、阶段计划基本完整性、保留租约；不作为实时授权。对账观察 held/expired/cancelled/unknown，不续租、不重试、不授权。Go 角色白名单扩展到七个函数；真实数据库测试覆盖重启模拟、错误项目、过期租约、取消记录、缺失阶段计划。当前只读快照尚未接入运行循环，精确阶段计划与授权的事务级重新校验、旧入口统一容量门禁、完整未知结果恢复仍待完成，禁止生产自动调度和网页发送。待 CI 验证。
+
+## 第2阶段第七批：统一容量门禁（离线切换基础）
+0050 证据 SHA `64e381bede867e01c6d9dca9356b499caaab636b`，[Push 47679324236](https://github.com/trade3403/browseai/actions/runs/47679324236)、[PR 47679328441](https://github.com/trade3403/browseai/actions/runs/47679328441) 各 10/10，组合覆盖率 77.6%。
+0051 默认关闭，只有数据库 owner 可在无租约、无槽、无非终态执行任务时离线开启。开启后旧租约插入入口拒绝非 scheduler 角色；进入 READY/AWAIT_APPROVAL/DEVELOPING/HANDOFF 等状态必须绑定当前任务的有效槽及 fence，新/修复准入要求精确旧 revision；暂停/停止不释放未对账资源。真实 PostgreSQL 事务测试验证忙碌切换拒绝、旧入口阻断、合法槽准入、过期拒绝、停止保留容量；测试回滚，不启用生产。门禁只约束容量，不替代人工批准、阶段计划、任务状态机及证据授权。未挂载正式调度循环，仍需事务级阶段计划校验、安全续租及终态可信回收；不自动发送。待当前 CI。

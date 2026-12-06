@@ -1,0 +1,78 @@
+-- Transactional synthetic cutover fixture. Rollback restores the old
+-- mode, all existing fixtures, and all scheduler capacity.
+BEGIN;
+DO $$ BEGIN
+    IF (SELECT enabled FROM browseai.scheduler_gate) THEN
+        RAISE EXCEPTION 'gate must default disabled';
+    END IF;
+    IF has_function_privilege('browseai_app','browseai.enable_scheduler_gate()','EXECUTE')
+      OR has_function_privilege('browseai_scheduler','browseai.enable_scheduler_gate()','EXECUTE')
+      OR has_table_privilege('browseai_scheduler','browseai.scheduler_gate','SELECT,INSERT,UPDATE,DELETE')
+      THEN RAISE EXCEPTION 'cutover privilege leak'; END IF;
+END $$;
+-- Use the existing lease-race fixture to prove busy cutover fails.
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM browseai.leases) THEN
+        RAISE EXCEPTION 'expected existing fixture lease';
+    END IF;
+    IF browseai.enable_scheduler_gate() THEN RAISE EXCEPTION 'busy cutover accepted'; END IF;
+END $$;
+-- Owner-only fixture cleanup within rollback, not a production procedure.
+DELETE FROM browseai.leases;
+UPDATE browseai.tasks SET state='STOPPED',suspended_state=NULL WHERE state NOT IN ('QUEUED','STOPPED','COMPLETED');
+SELECT 1 / CASE WHEN browseai.enable_scheduler_gate() THEN 1 ELSE 0 END;
+INSERT INTO browseai.tenants(id,name) VALUES('00000000-0000-4000-8000-000000008801','gate fixture');
+SELECT browseai.provision_github_binding('00000000-0000-4000-8000-000000008801',88101,88102,'fixture/gate',1,2);
+INSERT INTO browseai.projects(id,tenant_id,name,repository_id,repository,code_branch)
+VALUES('00000000-0000-4000-8000-000000008802','00000000-0000-4000-8000-000000008801','gate fixture',88102,'fixture/gate','main');
+INSERT INTO browseai.tasks(id,tenant_id,project_id,name,stage_count)
+VALUES('00000000-0000-4000-8000-000000008803','00000000-0000-4000-8000-000000008801','gate fixture',1);
+INSERT INTO browseai.stages(tenant_id,task_id,stage_id,ordinal,weight,instruction,acceptance)
+VALUES('00000000-0000-4000-8000-000000008801','00000000-0000-4000-8000-000000008803','stage',0,1,'fixture',ARRAY['gate']);
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+SET LOCAL browseai.tenant_id='00000000-0000-4000-8000-000000008801';
+DO $$ BEGIN
+    BEGIN
+        INSERT INTO browseai.leases(repository_id,code_branch,tenant_id,task_id,project_id,expires_at)
+        VALUES(88102,'main','00000000-0000-4000-8000-000000008801','00000000-0000-4000-8000-000000008803',
+          '00000000-0000-4000-8000-000000008802',clock_timestamp()+interval '60 seconds');
+        RAISE EXCEPTION 'legacy lease bypassed gate';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler lease admission required' THEN RAISE; END IF;
+    END;
+    BEGIN
+        UPDATE browseai.tasks SET state='READY',revision=1 WHERE id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'legacy execution bypassed gate';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler execution admission required' THEN RAISE; END IF;
+    END;
+END $$;
+RESET SESSION AUTHORIZATION;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SELECT 1 / CASE WHEN browseai.reserve_scheduler_slot('00000000-0000-4000-8000-000000008801',
+'00000000-0000-4000-8000-000000008803',0,88102,'main')>0 THEN 1 ELSE 0 END;
+RESET SESSION AUTHORIZATION;
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+UPDATE browseai.tasks SET state='READY',revision=1 WHERE id='00000000-0000-4000-8000-000000008803';
+UPDATE browseai.tasks SET state='AWAIT_APPROVAL',revision=2 WHERE id='00000000-0000-4000-8000-000000008803';
+RESET SESSION AUTHORIZATION;
+UPDATE browseai.leases SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id='00000000-0000-4000-8000-000000008801';
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+DO $$ BEGIN
+    BEGIN
+        UPDATE browseai.tasks SET state='DEVELOPING',revision=3 WHERE id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'expired lease bypassed gate';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler execution admission required' THEN RAISE; END IF;
+    END;
+END $$;
+-- Safety transitions remain possible with an expired fence.
+UPDATE browseai.tasks SET state='STOPPED',revision=3 WHERE id='00000000-0000-4000-8000-000000008803';
+RESET SESSION AUTHORIZATION;
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM browseai.tasks WHERE id='00000000-0000-4000-8000-000000008803' AND state='STOPPED' AND revision=3)
+      OR NOT EXISTS(SELECT 1 FROM browseai.scheduler_slots WHERE task_id='00000000-0000-4000-8000-000000008803')
+      THEN RAISE EXCEPTION 'stop must preserve unresolved capacity'; END IF;
+END $$;
+ROLLBACK;
+SELECT 'SCHEDULER_UNIFIED_GATE_CUTOVER_PASS';
