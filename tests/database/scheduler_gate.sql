@@ -26,7 +26,7 @@ SELECT browseai.provision_github_binding('00000000-0000-4000-8000-000000008801',
 INSERT INTO browseai.projects(id,tenant_id,name,repository_id,repository,code_branch)
 VALUES('00000000-0000-4000-8000-000000008802','00000000-0000-4000-8000-000000008801','gate fixture',88102,'fixture/gate','main');
 INSERT INTO browseai.tasks(id,tenant_id,project_id,name,stage_count)
-VALUES('00000000-0000-4000-8000-000000008803','00000000-0000-4000-8000-000000008801','gate fixture',1);
+VALUES('00000000-0000-4000-8000-000000008803','00000000-0000-4000-8000-000000008801','00000000-0000-4000-8000-000000008802','gate fixture',1);
 INSERT INTO browseai.stages(tenant_id,task_id,stage_id,ordinal,weight,instruction,acceptance)
 VALUES('00000000-0000-4000-8000-000000008801','00000000-0000-4000-8000-000000008803','stage',0,1,'fixture',ARRAY['gate']);
 SET LOCAL SESSION AUTHORIZATION browseai_app;
