@@ -409,7 +409,7 @@ jobs:
             /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
             /usr/bin/install -d -m 1777 /tmp/.X11-unix
             /usr/sbin/ip link set lo up
-            exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 BROWSEAI_REQUIRE_DESKTOP_TEST=1 "$1" -test.run "^TestBrowserRuntimeRealDesktop$" -test.v -test.count=1 -test.timeout=90s
+            exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 BROWSEAI_REQUIRE_DESKTOP_TEST=1 "$1" -test.run "^TestBrowserRuntimeRealDesktop$" -test.v -test.count=1 -test.timeout=140s
           ' fixture "$work/controller.test" "$deps"
 
   web:

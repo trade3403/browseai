@@ -88,7 +88,12 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 
 	grant := browserProfileGrant{Tenant: "00000000-0000-4000-8000-000000008786", Profile: "00000000-0000-4000-8000-000000008787"}
 	id := browserRuntimeIdentity{UID: 46004, GID: 46004}
-	identities, err := newBrowserRuntimeMap([]browserRuntimeBinding{{Grant: grant, Identity: id}})
+	otherGrant := browserProfileGrant{Tenant: "00000000-0000-4000-8000-000000008790", Profile: "00000000-0000-4000-8000-000000008791"}
+	otherID := browserRuntimeIdentity{UID: 46005, GID: 46005}
+	identities, err := newBrowserRuntimeMap([]browserRuntimeBinding{
+		{Grant: grant, Identity: id},
+		{Grant: otherGrant, Identity: otherID},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +120,7 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	if err := os.Chown(leaf, int(id.UID), int(id.GID)); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	token, err := newBrowserCredential()
 	if err != nil {
@@ -173,40 +178,75 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(25 * time.Second)
-	var lastWindow, desktopDisplay string
-	for {
-		select {
-		case <-scope.done:
-			t.Fatalf("desktop leader exited before readiness; stderr=%q", diagnostics.String())
-		default:
-		}
-		display, renderer, processes := inspectBrowserDesktopFixture(t, filepath.Join(root, scope.name), leaf)
-		window := false
-		if display != "" {
-			probeCtx, stop := context.WithTimeout(ctx, time.Second)
-			cmd := exec.CommandContext(probeCtx, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/xwininfo", "-root", "-tree")
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
-			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
-			raw, err := cmd.CombinedOutput()
-			stop()
-			window = err == nil && strings.Contains(string(raw), browserDesktopTitle)
-			if len(raw) > 2048 {
-				raw = raw[:2048]
-			}
-			lastWindow = string(raw)
-		}
-		if window && renderer {
-			t.Log("BROWSER_REAL_DESKTOP_WINDOW_PASS")
-			t.Log("BROWSER_RENDERER_NAMESPACE_PASS")
-			desktopDisplay = display
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("desktop readiness failed: display=%q window=%t sandbox_renderer=%t processes=%s x11=%q stderr=%q", display, window, renderer, processes, lastWindow, diagnostics.String())
-		}
-		time.Sleep(100 * time.Millisecond)
+	desktopDisplay := waitBrowserFixtureDesktop(t, ctx, scope, credential, root, leaf, &diagnostics)
+	// Launch a second real Chromium/Xvfb instance under a different
+	// tenant, UID, profile, Xauthority and cgroup while the first is live.
+	otherTenant := filepath.Join(runtimeRoot, otherGrant.Tenant)
+	otherLeaf := filepath.Join(otherTenant, otherGrant.Profile)
+	if err := os.Mkdir(otherTenant, 0711); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Mkdir(otherLeaf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(otherLeaf, int(otherID.UID), int(otherID.GID)); err != nil {
+		t.Fatal(err)
+	}
+	otherToken, err := newBrowserCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherIn := browserProfileRequest{ID: otherGrant.Tenant, Reservation: otherGrant.Profile, Generation: 1, Fence: 1}
+	var otherRevoked atomic.Bool
+	otherCheck := func(_ context.Context, got browserProfileRequest, secret string) (browserProfileGrant, error) {
+		if otherRevoked.Load() || got != otherIn || secret != otherToken {
+			return browserProfileGrant{}, errBrowserNode
+		}
+		return otherGrant, nil
+	}
+	otherRuntime, err := acquireAuthorizedBrowserRuntime(ctx, control, runtimeRoot, otherIn, otherToken, otherCheck, identities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherScope, err := newBrowserRuntimeScope(parent, otherRuntime)
+	if err != nil {
+		otherRuntime.close()
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		defer stop()
+		if err := otherScope.stop(cleanup); err != nil {
+			t.Error("second desktop cleanup failed", err)
+		}
+	}()
+	otherCtx, cancelOther := context.WithCancel(ctx)
+	defer cancelOther()
+	var otherDiagnostics browserDesktopFixtureLog
+	otherOutcomes, err := otherScope.startManagedDesktopPreview(otherCtx, otherIn, otherToken, otherCheck, identities, runtimeRoot, &otherDiagnostics)
+	if err != nil {
+		t.Fatal("second desktop launch rejected", err)
+	}
+	otherJoined := false
+	defer func() {
+		cancelOther()
+		if !otherJoined {
+			if outcome := <-otherOutcomes; outcome.Err != nil {
+				t.Error("second desktop supervisor cleanup failed", outcome.Err)
+			}
+		}
+	}()
+	otherCredential, err := browserRuntimeCredential(otherID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDisplay := waitBrowserFixtureDesktop(t, ctx, otherScope, otherCredential, root, otherLeaf, &otherDiagnostics)
+	if desktopDisplay == otherDisplay || scope.name == otherScope.name {
+		t.Fatal("desktop instances share display or cgroup")
+	}
+	assertBrowserFixtureIsolation(t, ctx, scope, credential, leaf, otherDisplay, otherLeaf)
+	assertBrowserFixtureIsolation(t, ctx, otherScope, otherCredential, otherLeaf, desktopDisplay, leaf)
+	t.Log("BROWSER_REAL_DUAL_TENANT_DESKTOP_ISOLATION_PASS")
 	if duplicate, err := acquireBrowserProfile(control, grant.Tenant, grant.Profile); err == nil {
 		duplicate.close()
 		t.Fatal("desktop released profile prematurely")
@@ -237,6 +277,123 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	}
 	defer again.close()
 	t.Log("BROWSER_REAL_DESKTOP_LIFECYCLE_PASS")
+	// The second real desktop must still display its own live pixels
+	// and retain its profile lock after the first has been retired.
+	select {
+	case <-otherScope.done:
+		t.Fatal("first desktop revocation stopped the second desktop")
+	default:
+	}
+	verifyBrowserRealVNC(t, otherCtx, otherScope, otherCredential, otherIn, otherGrant, otherToken, otherCheck, otherDisplay, otherLeaf, false)
+	if duplicate, err := acquireBrowserProfile(control, otherGrant.Tenant, otherGrant.Profile); err == nil {
+		duplicate.close()
+		t.Fatal("second desktop released its profile lock prematurely")
+	}
+	t.Log("BROWSER_REAL_DUAL_TENANT_SURVIVOR_PASS")
+	otherRevoked.Store(true)
+	select {
+	case outcome := <-otherOutcomes:
+		otherJoined = true
+		if outcome.Reason != browserRuntimeClaimLost || outcome.Err != nil {
+			t.Fatalf("second desktop teardown failed: %+v", outcome)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("second desktop supervisor did not finish")
+	}
+	if _, err := os.Stat(filepath.Join(root, otherScope.name)); !os.IsNotExist(err) {
+		t.Fatal("second desktop scope survived teardown", err)
+	}
+	otherAgain, err := acquireBrowserProfile(control, otherGrant.Tenant, otherGrant.Profile)
+	if err != nil {
+		t.Fatal("second desktop lock not released", err)
+	}
+	defer otherAgain.close()
+	t.Log("BROWSER_REAL_DUAL_TENANT_CLEANUP_PASS")
+}
+
+func waitBrowserFixtureDesktop(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, root, leaf string, diagnostics *browserDesktopFixtureLog) string {
+	t.Helper()
+	deadline := time.Now().Add(25 * time.Second)
+	var lastWindow string
+	for {
+		select {
+		case <-scope.done:
+			t.Fatalf("desktop leader exited before readiness; stderr=%q", diagnostics.String())
+		default:
+		}
+		display, renderer, processes := inspectBrowserDesktopFixture(t, filepath.Join(root, scope.name), leaf, credential.Uid)
+		window := false
+		if display != "" {
+			probeCtx, stop := context.WithTimeout(ctx, time.Second)
+			cmd := exec.CommandContext(probeCtx, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/xwininfo", "-root", "-tree")
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "DISPLAY=" + display, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
+			raw, err := cmd.CombinedOutput()
+			stop()
+			window = err == nil && strings.Contains(string(raw), browserDesktopTitle)
+			if len(raw) > 2048 {
+				raw = raw[:2048]
+			}
+			lastWindow = string(raw)
+		}
+		if window && renderer {
+			t.Log("BROWSER_REAL_DESKTOP_WINDOW_PASS")
+			t.Log("BROWSER_RENDERER_NAMESPACE_PASS")
+			return display
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("desktop readiness failed: display=%q window=%t sandbox_renderer=%t processes=%s x11=%q stderr=%q", display, window, renderer, processes, lastWindow, diagnostics.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Probe access with the same unprivileged identity and contained cgroup
+// used by that browser. Use its own cookie against the foreign display;
+// also verify that the foreign Xauthority cannot be read from disk.
+func assertBrowserFixtureIsolation(t *testing.T, ctx context.Context, scope *browserRuntimeScope, credential *syscall.Credential, leaf, foreignDisplay, foreignLeaf string) {
+	t.Helper()
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/xwininfo", "-root", "-tree")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "DISPLAY=" + foreignDisplay, "XAUTHORITY=" + filepath.Join(leaf, "Xauthority")}
+	scope.mu.Lock()
+	if scope.dir == nil || scope.stopConfirmed || !scope.supervised {
+		scope.mu.Unlock()
+		t.Fatal("desktop scope unavailable for isolation probe")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential, UseCgroupFD: true, CgroupFD: int(scope.dir.Fd())}
+	var output browserDesktopFixtureLog
+	cmd.Stdout, cmd.Stderr = &output, &output
+	err := cmd.Start()
+	scope.mu.Unlock()
+	if err != nil {
+		t.Fatal("foreign display probe failed to start", err)
+	}
+	if err := cmd.Wait(); err == nil || probe.Err() != nil || !strings.Contains(output.String(), "unable to open display") {
+		t.Fatalf("foreign display was accessible or denial unconfirmed: %v", err)
+	}
+	// Only ask whether the foreign cookie can be read; never print it.
+	probeFile, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	fileCmd := exec.CommandContext(probeFile, "/usr/bin/setpriv", "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/test", "-r", filepath.Join(foreignLeaf, "Xauthority"))
+	fileCmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	scope.mu.Lock()
+	if scope.dir == nil || scope.stopConfirmed {
+		scope.mu.Unlock()
+		t.Fatal("desktop scope unavailable for file isolation probe")
+	}
+	fileCmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential, UseCgroupFD: true, CgroupFD: int(scope.dir.Fd())}
+	err = fileCmd.Start()
+	scope.mu.Unlock()
+	if err != nil {
+		t.Fatal("foreign profile probe failed to start", err)
+	}
+	err = fileCmd.Wait()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || probeFile.Err() != nil {
+		t.Fatal("foreign Xauthority access was not denied")
+	}
 }
 
 // Chrome can rewrite argv[0] to a space-separated process title. Check the
@@ -268,7 +425,7 @@ func TestBrowserFixtureRendererRole(t *testing.T) {
 	}
 }
 
-func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string, bool, string) {
+func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string, uid uint32) (string, bool, string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(scopePath, "cgroup.procs"))
 	if err != nil {
@@ -277,6 +434,10 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 	chrome, err := os.Stat(browserDesktopChrome)
 	if err != nil {
 		t.Fatal("cannot identify trusted Chrome executable", err)
+	}
+	rendererUID := "Uid:"
+	for i := 0; i < 4; i++ {
+		rendererUID += "\t" + strconv.FormatUint(uint64(uid), 10)
 	}
 	display, renderer := "", false
 	var processes []string
@@ -344,7 +505,7 @@ func inspectBrowserDesktopFixture(t *testing.T, scopePath, leaf string) (string,
 		}
 		if nested && strings.Contains(string(status), "Seccomp:\t2") &&
 			strings.Contains(string(status), "NoNewPrivs:\t1") &&
-			strings.Contains(string(status), "Uid:\t46004\t46004\t46004\t46004") &&
+			strings.Contains(string(status), rendererUID) &&
 			strings.Contains(string(status), "CapEff:\t0000000000000000") {
 			renderer = true
 		}
