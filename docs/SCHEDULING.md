@@ -32,3 +32,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第四批：验收成功后的下一阶段重新占槽
 0048 证据 SHA `eb90d58b3215e637b2e4d4b75b73683328af7e4c`，[Push 47673862363](https://github.com/trade3403/browseai/actions/runs/47673862363)、[PR 47673866170](https://github.com/trade3403/browseai/actions/runs/47673866170) 各 10/10，组合覆盖率 77.4%，取消/失败重占槽实际数据库测试通过。
 0049 要求原 WAIT_CI 释放记录、已消费的 push/PR 验收证据、当前 next_stage 人工决策、精确任务 revision/阶段/原 fence、有效租约及当前 GitHub 绑定；只重新预留执行槽，不续期、不变更任务状态或发送。新增真实 PostgreSQL 并发重占槽、满容量、过期、错误 revision/decision/tenant、绑定禁用测试；owner 合成证据用于实际 SQL 事务测试，非真实 GitHub 签名验收。当前仍未接入 Go 运行调度器或统一旧入口容量门禁；不启用生产发送。待 CI 验证。
+
+## 第2阶段第五批：Go 调度持久化适配器
+0049 证据 SHA `4a25114e9ea6a5338203c3303a2d06479a12fa11`，[Push 47675688576](https://github.com/trade3403/browseai/actions/runs/47675688576)、[PR 47675692638](https://github.com/trade3403/browseai/actions/runs/47675692638) 均 10/10，实际数据库日志确认 SCHEDULER_ACCEPTED_NEXT_STAGE_REACQUIRE_PASS，组合覆盖率 77.4%。
+本批 Go 内部适配器封装五个已验收 SQL 操作，同一事务检查独立 scheduler 登录身份、角色权限及五个函数执行权限，禁止额外表/函数权限；五秒截止，参数绑定，不记录凭据，已知拒绝与未知事务结果区分，批量预留遇未知结果停止，保留此前已确认提交的结果。真实 PostgreSQL Go 测试覆盖角色拒绝、重复竞争、容量、取消及旧 revision，接入原必需 database job。适配器未挂载 HTTP、未启动运行循环；可信快照来源、未知结果对账、旧入口统一容量门禁仍待实现。当前提交待 CI，不自动发送。
