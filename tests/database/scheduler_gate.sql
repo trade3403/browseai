@@ -162,7 +162,52 @@ DO $$ BEGIN
       OR NOT EXISTS(SELECT 1 FROM browseai.scheduler_slots WHERE task_id='00000000-0000-4000-8000-000000008803')
       THEN RAISE EXCEPTION 'stop must preserve unresolved capacity'; END IF;
 END $$;
+-- A stopped task with an expired fence still cannot be released through
+-- legacy app or untrusted scheduler roles.
+DO $$ BEGIN
+    IF has_function_privilege('browseai_app','browseai.reconcile_scheduler_terminal(uuid,uuid,bigint,bigint,uuid,bytea)','EXECUTE')
+      OR has_function_privilege('browseai_scheduler','browseai.reconcile_scheduler_terminal(uuid,uuid,bigint,bigint,uuid,bytea)','EXECUTE')
+      OR has_table_privilege('browseai_scheduler','browseai.scheduler_terminal_releases','SELECT,INSERT,UPDATE,DELETE')
+      THEN RAISE EXCEPTION 'terminal reconciliation privilege leak'; END IF;
+END $$;
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+DO $$ BEGIN
+    BEGIN
+        DELETE FROM browseai.leases WHERE task_id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'legacy terminal release bypassed gate';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler reconciliation required' THEN RAISE; END IF;
+    END;
+END $$;
+RESET SESSION AUTHORIZATION;
+SELECT 1 / CASE WHEN NOT browseai.reconcile_scheduler_terminal('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',2,:renewal_fence,'00000000-0000-4000-8000-000000008804',sha256('fixture only'::bytea)) THEN 1 ELSE 0 END;
+SELECT 1 / CASE WHEN NOT browseai.reconcile_scheduler_terminal('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',3,:renewal_fence+100000,'00000000-0000-4000-8000-000000008804',sha256('fixture only'::bytea)) THEN 1 ELSE 0 END;
+SELECT 1 / CASE WHEN NOT browseai.reconcile_scheduler_terminal('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',3,:renewal_fence,'00000000-0000-4000-8000-000000008804',NULL) THEN 1 ELSE 0 END;
+SELECT 1 / CASE WHEN browseai.reconcile_scheduler_terminal('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',3,:renewal_fence,'00000000-0000-4000-8000-000000008804',sha256('fixture only'::bytea)) THEN 1 ELSE 0 END;
+SELECT 1 / CASE WHEN NOT browseai.reconcile_scheduler_terminal('00000000-0000-4000-8000-000000008801',
+ '00000000-0000-4000-8000-000000008803',3,:renewal_fence,'00000000-0000-4000-8000-000000008804',sha256('fixture only'::bytea)) THEN 1 ELSE 0 END;
+DO $$ BEGIN
+    IF EXISTS(SELECT 1 FROM browseai.leases WHERE task_id='00000000-0000-4000-8000-000000008803')
+      OR EXISTS(SELECT 1 FROM browseai.scheduler_slots)
+      OR (SELECT count(*) FROM browseai.scheduler_terminal_releases WHERE task_id='00000000-0000-4000-8000-000000008803'
+        AND terminal_state='STOPPED' AND task_revision=3)<>1
+      THEN RAISE EXCEPTION 'terminal reconciliation not atomic'; END IF;
+END $$;
+-- A different task on the same branch receives a distinct fencing token.
+INSERT INTO browseai.tasks(id,tenant_id,project_id,name,stage_count)
+VALUES('00000000-0000-4000-8000-000000008805','00000000-0000-4000-8000-000000008801','00000000-0000-4000-8000-000000008802','second fixture',1);
+INSERT INTO browseai.stages(tenant_id,task_id,stage_id,ordinal,weight,instruction,acceptance)
+VALUES('00000000-0000-4000-8000-000000008801','00000000-0000-4000-8000-000000008805','stage',0,1,'fixture',ARRAY['gate']);
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SELECT 1 / CASE WHEN browseai.reserve_scheduler_slot('00000000-0000-4000-8000-000000008801',
+'00000000-0000-4000-8000-000000008805',0,88102,'main')>:renewal_fence THEN 1 ELSE 0 END;
+RESET SESSION AUTHORIZATION;
 ROLLBACK;
 SELECT 'SCHEDULER_UNIFIED_GATE_CUTOVER_PASS';
 SELECT 'SCHEDULER_TRANSACTION_PLAN_BINDING_PASS';
 SELECT 'SCHEDULER_RENEWAL_CAS_EXPIRY_PASS';
+SELECT 'SCHEDULER_TERMINAL_RECONCILIATION_PASS';
