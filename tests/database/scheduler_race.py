@@ -69,7 +69,66 @@ result = subprocess.run(["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
                          f"SET SESSION AUTHORIZATION browseai_app; SELECT browseai.reserve_scheduler_slot('{tenant(0)}','{task(0)}',0,{repo(0)},'feat/scheduler')"],
                         capture_output=True, text=True, timeout=15)
 assert result.returncode != 0 and "permission denied" in result.stderr, result.stderr
-# Test-only owner cleanup; no operational release function in this batch.
+# Release requires the current audited WAIT_CI observation, not merely
+# a stale revision, elapsed lease or a request to stop.
+n, fence = winners[0]
+sha = "a" * 40
+
+def release(revision=4, digest=sha, owner=tenant(n), lease_fence=fence):
+    return query(f"""BEGIN;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SET LOCAL lock_timeout='15s';
+SELECT browseai.release_scheduler_wait_slot('{owner}','{task(n)}',{revision},{lease_fence},'{digest}');
+COMMIT;""")
+
+assert release() == "f"
+query(f"UPDATE browseai.leases SET expires_at=clock_timestamp()-interval '1 second' WHERE fence={fence}")
+assert release() == "f"
+query(f"UPDATE browseai.tasks SET state='WAIT_CI',revision=4,code_sha='{sha}' WHERE id='{task(n)}'")
+assert release() == "f", "unaudited WAIT_CI accepted"
+query(f"""WITH a AS (
+INSERT INTO browseai.audit_logs(tenant_id,actor_id,action,resource_id,revision)
+VALUES('{tenant(n)}','{uid(9999)}','task.observe_commit','{task(n)}',4)
+RETURNING id,tenant_id,resource_id,revision,action)
+INSERT INTO browseai.events(tenant_id,audit_id,kind,resource_id,revision)
+SELECT tenant_id,id,action,resource_id,revision FROM a;""")
+assert release(revision=3) == "f"
+assert release(digest="b" * 40) == "f"
+assert release(owner=tenant(n+1)) == "f"
+assert release(lease_fence=fence+100000) == "f"
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
+
+# Two workers observe the same transition. Exactly one releases capacity.
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    released = list(pool.map(lambda _: release(), range(2)))
+assert sorted(released) == ["f", "t"], released
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "2"
+assert query(f"SELECT count(*) FROM browseai.leases WHERE fence={fence}") == "1"
+assert query(f"SELECT count(*) FROM browseai.scheduler_wait_releases WHERE fence={fence} AND task_revision=4 AND code_sha='{sha}'") == "1"
+assert query(f"SELECT state FROM browseai.tasks WHERE id='{task(n)}'") == "WAIT_CI"
+# A new project may use the free execution slot, but the original branch
+# remains occupied, even though its lease deadline has elapsed.
+winning_repos = {repo(i) for i, _ in winners}
+free = next(i for i in range(6) if repo(i) not in winning_repos)
+assert reserve(free).isdigit()
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
+assert release() == "f"
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
+assert query(f"SELECT count(*) FROM browseai.leases WHERE fence={fence}") == "1"
+if n in (0, 1):
+    assert reserve(1-n) == "denied"
+# Deny public application access, including the receipt.
+for sql in [
+    "SELECT * FROM browseai.scheduler_wait_releases",
+    f"SELECT browseai.release_scheduler_wait_slot('{tenant(n)}','{task(n)}',4,{fence},'{sha}')",
+]:
+    result = subprocess.run(["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
+                             f"SET SESSION AUTHORIZATION browseai_app; {sql}"],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "permission denied" in result.stderr, result.stderr
+print("SCHEDULER_WAIT_SLOT_RELEASE_FENCE_REPLAY_PASS")
+# Test-only owner cleanup; no operational cancellation or branch release.
+query("DELETE FROM browseai.scheduler_wait_releases")
 query("DELETE FROM browseai.scheduler_slots")
 query(f"DELETE FROM browseai.leases WHERE tenant_id IN ('{tenant(0)}','{tenant(1)}')")
 print("SCHEDULER_ATOMIC_CAPACITY_BRANCH_REPLAY_PASS")

@@ -20,3 +20,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第一批：持久化原子预留
 第1阶段证据 SHA `2d08e58cfbdde85bd688c41b666c1cbd67294a2a`，[Push 47668240296](https://github.com/trade3403/browseai/actions/runs/47668240296)、[PR 47668244279](https://github.com/trade3403/browseai/actions/runs/47668244279) 均 10/10，组合覆盖率 77.4%。
 0046 迁移新增独立 browseai_scheduler 角色、最多三个持久槽、全局事务锁和原子 branch lease；校验当前 QUEUED/revision、启用的审计绑定及项目分支。重复调用拒绝，不刷新旧租约；不改变任务状态，不授权发送。真实 PostgreSQL 六路竞争、角色权限、重复调用、跨租户同分支和回滚重建纳入 CI。当前未接入 Go 调度器，旧入口尚未统一容量门禁；CI 等待释放槽、已预留任务恢复、可信清理及后续事务状态推进待实现。迁移回滚禁止丢弃非空槽。生产需独立登录角色、verify-full 及最小权限连接池，尚不启用。
+
+## 第2阶段第二批：WAIT_CI 释放执行槽
+0046 证据 SHA `d8f5e75ed5635dbf4ff06d6ba735fb37001f1c92`，[Push 47670181409](https://github.com/trade3403/browseai/actions/runs/47670181409)、[PR 47670186322](https://github.com/trade3403/browseai/actions/runs/47670186322) 各 10/10；真实六路 PostgreSQL 竞争标记 SCHEDULER_ATOMIC_CAPACITY_BRANCH_REPLAY_PASS 两轮均出现，组合覆盖率 77.4%。
+0047 仅允许独立 scheduler 角色在相同全局事务锁内根据已持久化 WAIT_CI、准确 revision/SHA、匹配 fence 和 observe_commit 审计事件释放执行槽，写入不可由运行角色修改的历史记录；不续期或删除分支租约。错误状态、旧版本、缺审计及重复请求拒绝。回滚不允许直接丢弃历史。新增真实数据库并发释放及容量重用测试，待当前 CI 验证。未接入 Go 调度器；安全取消未启动预留、CI 后重新占槽及旧入口统一容量门禁仍待完成。不授权网页发送。
