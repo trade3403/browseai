@@ -232,13 +232,13 @@ func TestBrowserViewWebSocketMultiWindowRecovery(t *testing.T) {
 	targetB.Grant.Tenant = "00000000-0000-4000-8000-000000008806"
 	targetB.Grant.Profile = "00000000-0000-4000-8000-000000008812"
 	type endpoint struct {
-		gate *browserViewGate
-		server *httptest.Server
-		origin string
+		gate     *browserViewGate
+		server   *httptest.Server
+		origin   string
 		returned <-chan struct{}
-		peers chan error
-		calls atomic.Int32
-		frame []byte
+		peers    chan error
+		calls    atomic.Int32
+		frame    []byte
 	}
 	request := []byte{3, 0, 0, 0, 0, 0, 0, 1, 0, 1}
 	makeEndpoint := func(target browserViewTarget, color byte) *endpoint {
@@ -264,7 +264,7 @@ func TestBrowserViewWebSocketMultiWindowRecovery(t *testing.T) {
 			}
 			e.calls.Add(1)
 			back, peer := net.Pipe()
-			_ = peer.SetDeadline(time.Now().Add(15*time.Second))
+			_ = peer.SetDeadline(time.Now().Add(15 * time.Second))
 			go func() {
 				defer peer.Close()
 				if browserRFBFixtureExchange(peer, []byte(browserRFBVersion), []byte(browserRFBVersion)) != nil ||
@@ -324,7 +324,7 @@ func TestBrowserViewWebSocketMultiWindowRecovery(t *testing.T) {
 		waitReturned(e)
 	}
 	type connection struct {
-		ws *websocket.Conn
+		ws     *websocket.Conn
 		client net.Conn
 	}
 	open := func(e *endpoint, token string) connection {
@@ -335,7 +335,7 @@ func TestBrowserViewWebSocketMultiWindowRecovery(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = ws.CloseNow() })
 		client := websocket.NetConn(ctx, ws, websocket.MessageBinary)
-		_ = client.SetDeadline(time.Now().Add(12*time.Second))
+		_ = client.SetDeadline(time.Now().Add(12 * time.Second))
 		if browserRFBFixtureExchange(client, nil, []byte(browserRFBVersion)) != nil ||
 			browserRFBFixtureExchange(client, []byte(browserRFBVersion), []byte{1, 1}) != nil ||
 			browserRFBFixtureExchange(client, []byte{1}, []byte{0, 0, 0, 0}) != nil ||
