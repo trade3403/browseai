@@ -24,11 +24,11 @@ type schedulerEntry struct {
 }
 
 type schedulerCandidate struct {
-	TenantID   string
-	ProjectID  string
-	TaskID     string
-	Revision   uint64
-	Branch     verifiedBranch
+	TenantID  string
+	ProjectID string
+	TaskID    string
+	Revision  uint64
+	Branch    verifiedBranch
 }
 
 type schedulerProject struct {
