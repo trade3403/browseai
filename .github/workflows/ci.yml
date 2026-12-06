@@ -96,6 +96,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_profile_operator NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_record_reader NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_record_writer NOLOGIN NOSUPERUSER NOBYPASSRLS'
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_scheduler NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE browseai_browser_node NOLOGIN NOSUPERUSER NOBYPASSRLS'
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0001_initial.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/fixtures.sql
@@ -150,6 +151,9 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0046_scheduler_slots.up.sql
+          python3 tests/database/scheduler_race.py
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0046_scheduler_slots.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.down.sql
@@ -250,6 +254,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0043_browser_profile_record_history.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0044_browser_profile_record_reader.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0045_browser_profile_record_writer.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0046_scheduler_slots.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
