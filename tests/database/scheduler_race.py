@@ -127,7 +127,67 @@ for sql in [
                             capture_output=True, text=True, timeout=15)
     assert result.returncode != 0 and "permission denied" in result.stderr, result.stderr
 print("SCHEDULER_WAIT_SLOT_RELEASE_FENCE_REPLAY_PASS")
-# Test-only owner cleanup; no operational cancellation or branch release.
+# Record a CI failure through the existing trusted owner primitive.
+failure = query(f"""SELECT browseai.record_github_ci_failure(
+'{tenant(n)}','{task(n)}',4,'{project(n)}',{9960+n%2},{repo(n)},'feat/scheduler','{sha}',
+1,'{'b' * 64}','push',99001,1,ARRAY[99002]::bigint[],clock_timestamp());""")
+assert len(failure) == 36, failure
+
+def reacquire(revision=5, lease_fence=fence, failure_id=failure, owner=tenant(n)):
+    return query(f"""BEGIN;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SET LOCAL lock_timeout='15s';
+SELECT browseai.reacquire_scheduler_repair_slot('{owner}','{task(n)}',{revision},{lease_fence},'{failure_id}');
+COMMIT;""")
+
+def cancel(i, lease_fence, revision=0, owner=None):
+    return query(f"""BEGIN;
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+SET LOCAL lock_timeout='15s';
+SELECT browseai.cancel_unstarted_scheduler_slot('{owner or tenant(i)}','{task(i)}',{revision},{lease_fence});
+COMMIT;""")
+
+assert reacquire() == "f", "expired fence accepted"
+# Fixture-only extension simulates a still-live reconciled branch lease;
+# the scheduler functions themselves must never extend it.
+query(f"UPDATE browseai.leases SET expires_at=clock_timestamp()+interval '5 minutes' WHERE fence={fence}")
+assert reacquire() == "f", "full capacity bypassed"
+assert cancel(n, fence, revision=5) == "f"
+c, cf = winners[1]
+assert cancel(c, cf, revision=1) == "f"
+assert cancel(c, cf, owner=tenant(c+1)) == "f"
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    cancelled = list(pool.map(lambda _: cancel(c, cf), range(2)))
+assert sorted(cancelled) == ["f", "t"], cancelled
+assert query(f"SELECT revision FROM browseai.tasks WHERE id='{task(c)}'") == "1"
+assert query(f"SELECT count(*) FROM browseai.leases WHERE fence={cf}") == "0"
+assert query(f"SELECT count(*) FROM browseai.scheduler_unstarted_cancellations WHERE fence={cf}") == "1"
+assert reserve(c) == "denied", "stale reserve reopened cancelled slot"
+assert reacquire(revision=4) == "f"
+assert reacquire(lease_fence=fence+100000) == "f"
+assert reacquire(failure_id=uid(9998)) == "f"
+assert reacquire(owner=tenant(n+1)) == "f"
+before = query(f"SELECT expires_at::text FROM browseai.leases WHERE fence={fence}")
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    repaired = list(pool.map(lambda _: reacquire(), range(2)))
+assert sorted(repaired) == ["f", "t"], repaired
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
+assert query(f"SELECT fence FROM browseai.scheduler_slots WHERE task_id='{task(n)}'") == str(fence)
+assert query(f"SELECT expires_at::text FROM browseai.leases WHERE fence={fence}") == before
+assert query(f"SELECT state FROM browseai.tasks WHERE id='{task(n)}'") == "CI_FAILED"
+assert query(f"SELECT count(*) FROM browseai.github_ci_failures WHERE id='{failure}' AND repair_at IS NULL") == "1"
+assert cancel(n, fence, revision=5) == "f"
+# A fresh revision may reserve the cancelled task after another pristine
+# reservation is cancelled; it receives a new fencing token.
+free_fence = int(query(f"SELECT fence FROM browseai.scheduler_slots WHERE task_id='{task(free)}'"))
+assert cancel(free, free_fence) == "t"
+fresh = reserve(c, revision=1)
+assert fresh.isdigit() and int(fresh) > cf
+assert cancel(c, cf, revision=1) == "f"
+assert query("SELECT count(*) FROM browseai.scheduler_slots") == "3"
+print("SCHEDULER_CANCEL_REPAIR_REACQUIRE_PASS")
+# Test-only cleanup, not an operational recovery procedure.
+query("DELETE FROM browseai.scheduler_unstarted_cancellations")
 query("DELETE FROM browseai.scheduler_wait_releases")
 query("DELETE FROM browseai.scheduler_slots")
 query(f"DELETE FROM browseai.leases WHERE tenant_id IN ('{tenant(0)}','{tenant(1)}')")
