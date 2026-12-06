@@ -48,9 +48,66 @@ DO $$ BEGIN
     END;
 END $$;
 RESET SESSION AUTHORIZATION;
+-- A stale eligible snapshot cannot reserve an invalid plan.
+UPDATE browseai.stages SET acceptance=ARRAY['gate','gate']
+ WHERE task_id='00000000-0000-4000-8000-000000008803';
+SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
+DO $$ BEGIN
+    BEGIN
+        PERFORM browseai.reserve_scheduler_slot('00000000-0000-4000-8000-000000008801',
+          '00000000-0000-4000-8000-000000008803',0,88102,'main');
+        RAISE EXCEPTION 'invalid plan admitted';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler plan admission required' THEN RAISE; END IF;
+    END;
+END $$;
+RESET SESSION AUTHORIZATION;
+DO $$ BEGIN
+    IF EXISTS(SELECT 1 FROM browseai.leases WHERE tenant_id='00000000-0000-4000-8000-000000008801')
+      OR EXISTS(SELECT 1 FROM browseai.scheduler_slots) THEN RAISE EXCEPTION 'invalid plan left reservation'; END IF;
+END $$;
+UPDATE browseai.stages SET acceptance=ARRAY['gate']
+ WHERE task_id='00000000-0000-4000-8000-000000008803';
 SET LOCAL SESSION AUTHORIZATION browseai_scheduler;
 SELECT 1 / CASE WHEN browseai.reserve_scheduler_slot('00000000-0000-4000-8000-000000008801',
 '00000000-0000-4000-8000-000000008803',0,88102,'main')>0 THEN 1 ELSE 0 END;
+RESET SESSION AUTHORIZATION;
+-- Reservation freezes the stage plan; disabling a binding after reservation
+-- must still block execution without consuming or releasing capacity.
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+DO $$ BEGIN
+    BEGIN
+        UPDATE browseai.stages SET instruction='changed' WHERE task_id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'reserved plan edited';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler stage plan frozen' THEN RAISE; END IF;
+    END;
+    BEGIN
+        DELETE FROM browseai.stages WHERE task_id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'reserved plan deleted';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler stage plan frozen' THEN RAISE; END IF;
+    END;
+    BEGIN
+        UPDATE browseai.tasks SET stage_count=2 WHERE id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'reserved plan count changed';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler stage plan frozen' THEN RAISE; END IF;
+    END;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE browseai.github_repositories SET enabled=false WHERE tenant_id='00000000-0000-4000-8000-000000008801';
+SET LOCAL SESSION AUTHORIZATION browseai_app;
+DO $$ BEGIN
+    BEGIN
+        UPDATE browseai.tasks SET state='READY',revision=1 WHERE id='00000000-0000-4000-8000-000000008803';
+        RAISE EXCEPTION 'disabled binding admitted';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM<>'scheduler binding admission required' THEN RAISE; END IF;
+    END;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE browseai.github_repositories SET enabled=true WHERE tenant_id='00000000-0000-4000-8000-000000008801';
 RESET SESSION AUTHORIZATION;
 SET LOCAL SESSION AUTHORIZATION browseai_app;
 UPDATE browseai.tasks SET state='READY',revision=1 WHERE id='00000000-0000-4000-8000-000000008803';
@@ -76,3 +133,4 @@ DO $$ BEGIN
 END $$;
 ROLLBACK;
 SELECT 'SCHEDULER_UNIFIED_GATE_CUTOVER_PASS';
+SELECT 'SCHEDULER_TRANSACTION_PLAN_BINDING_PASS';

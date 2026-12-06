@@ -44,3 +44,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第七批：统一容量门禁（离线切换基础）
 0050 证据 SHA `64e381bede867e01c6d9dca9356b499caaab636b`，[Push 47679324236](https://github.com/trade3403/browseai/actions/runs/47679324236)、[PR 47679328441](https://github.com/trade3403/browseai/actions/runs/47679328441) 各 10/10，组合覆盖率 77.6%。
 0051 默认关闭，只有数据库 owner 可在无租约、无槽、无非终态执行任务时离线开启。开启后旧租约插入入口拒绝非 scheduler 角色；进入 READY/AWAIT_APPROVAL/DEVELOPING/HANDOFF 等状态必须绑定当前任务的有效槽及 fence，新/修复准入要求精确旧 revision；暂停/停止不释放未对账资源。真实 PostgreSQL 事务测试验证忙碌切换拒绝、旧入口阻断、合法槽准入、过期拒绝、停止保留容量；测试回滚，不启用生产。门禁只约束容量，不替代人工批准、阶段计划、任务状态机及证据授权。未挂载正式调度循环，仍需事务级阶段计划校验、安全续租及终态可信回收；不自动发送。待当前 CI。
+
+## 第2阶段第八批：事务阶段计划与实时绑定门禁
+0051 修复证据 SHA `631648c2b6cd31fa24ae48f25ca56d901103ebe1`，[Push 47682820414](https://github.com/trade3403/browseai/actions/runs/47682820414)、[PR 47682825373](https://github.com/trade3403/browseai/actions/runs/47682825373) 各 10/10，实际 SCHEDULER_UNIFIED_GATE_CUTOVER_PASS，覆盖率 77.5%–77.6%。
+0052 在统一门禁开启时对新租约及进入执行状态进行事务内阶段结构/依赖/验收检查，锁定实时 GitHub 绑定和租户；同一任务锁序列化阶段编辑，任何保留租约（包括过期）阻止修改阶段内容、删除或改变阶段数。门禁关闭保持旧模式；测试覆盖非法验收重复、无残留租约、保留期间修改、绑定禁用后的拒绝及原安全测试，待 CI。SQL 空白判断使用 PostgreSQL 字符分类，完整 Go 计划校验仍保留；该门禁不代替人工批准或签名证据。安全续租、终态可信回收、正式运行循环尚未接入，生产门禁默认关闭。
