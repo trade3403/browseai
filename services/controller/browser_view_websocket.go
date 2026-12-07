@@ -40,6 +40,13 @@ func newBrowserControlWebSocketHandler(lifetime context.Context, origin string, 
 }
 
 func newBrowserWebSocketModeHandler(lifetime context.Context, origin string, gate *browserViewGate, backend browserViewBackend, reset browserControlReset) (http.Handler, error) {
+	return newBrowserWebSocketCookieHandler(lifetime, origin, gate, backend, reset, browserViewCookie)
+}
+
+func newBrowserWebSocketCookieHandler(lifetime context.Context, origin string, gate *browserViewGate, backend browserViewBackend, reset browserControlReset, cookieName string) (http.Handler, error) {
+	if cookieName != browserViewCookie && (cookieName != sessionCookie || reset != nil) {
+		return nil, errBrowserNode
+	}
 	control := reset != nil
 	path := browserViewWSPath
 	if control {
@@ -78,7 +85,7 @@ func newBrowserWebSocketModeHandler(lifetime context.Context, origin string, gat
 		var token string
 		count := 0
 		for _, cookie := range r.Cookies() {
-			if cookie.Name == browserViewCookie {
+			if cookie.Name == cookieName {
 				token = cookie.Value
 				count++
 			}
