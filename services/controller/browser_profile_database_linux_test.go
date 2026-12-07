@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"fmt"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -30,6 +32,7 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 		return db
 	}
 	owner := open("BROWSEAI_TEST_OWNER_DSN")
+	auth := open("BROWSEAI_TEST_AUTH_DSN")
 	allocator := open("BROWSEAI_TEST_BROWSER_ALLOCATOR_DSN")
 	profile := open("BROWSEAI_TEST_BROWSER_PROFILE_DSN")
 	nodeDB := open("BROWSEAI_TEST_BROWSER_NODE_DSN")
@@ -71,6 +74,81 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	var fence int64
 	if err := profile.QueryRowContext(ctx, "SELECT browseai.claim_browser_profile($1,$2,$3)", digest[:], reservation, profileID).Scan(&fence); err != nil || fence <= 0 {
 		t.Fatal("claim rejected", err)
+	}
+
+	// Exercise the real auth role and exact reservation binding before
+	// the record fixture mutates the claim and its original session.
+	viewTarget := browserViewTarget{
+		Claim: browserProfileRequest{ID: node, Generation: 1, Reservation: reservation, Fence: fence},
+		Grant: browserProfileGrant{Tenant: tenant, Profile: profileID},
+	}
+	actor := principal{tenantID: tenant, userID: user, role: roleUser}
+	authorize := newBrowserOwnerAuthorizer(auth)
+	if authorize(ctx, actor, viewTarget, false) != nil {
+		t.Fatal("database owner authorization rejected")
+	}
+	wrongView := viewTarget
+	wrongView.Claim.Fence++
+	if authorize(ctx, actor, wrongView, false) == nil || authorize(ctx, actor, viewTarget, true) == nil {
+		t.Fatal("database policy accepted wrong fence or input")
+	}
+	if newBrowserOwnerAuthorizer(nodeDB)(ctx, actor, viewTarget, false) == nil {
+		t.Fatal("node database role reached view authorization")
+	}
+	const otherUser = "00000000-0000-4000-8000-000000008726"
+	exec("INSERT INTO browseai.users(id,login,password_hash) VALUES($1,'browser-view-other@example.invalid','fixture')", otherUser)
+	exec("INSERT INTO browseai.memberships(tenant_id,user_id,role) VALUES($1,$2,'user')", tenant, otherUser)
+	viewSessions := sessionService{store: sqlSessionStore{auth}}
+	ownerToken, err := viewSessions.issueVerified(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherActor := principal{tenantID: tenant, userID: otherUser, role: roleUser}
+	otherToken, err := viewSessions.issueVerified(ctx, otherActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registry browserRuntimeRegistry
+	entry, err := registry.register(viewTarget, viewSessions.store, authorize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newRegisteredBrowserViewHandler(ctx, "https://example.test", &registry, entry, func(context.Context, browserViewTarget) (net.Conn, error) {
+		t.Error("non-upgraded request reached backend")
+		return nil, errBrowserNode
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestView := func(token string) int {
+		r := httptest.NewRequest(http.MethodGet, "https://example.test"+browserViewWSPath, nil)
+		r.TLS.Version = 0x0304
+		r.Header.Set("Origin", "https://example.test")
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if requestView(otherToken) != http.StatusForbidden {
+		t.Fatal("same-tenant nonowner reached websocket upgrade")
+	}
+	view, err := entry.gate.open(ctx, ownerToken)
+	if err != nil {
+		t.Fatal("database-backed viewer denied", err)
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", session)
+	if requestView(ownerToken) != http.StatusForbidden || entry.gate.validate(ctx, view, false) == nil {
+		t.Fatal("revoked launch session retained view authorization")
+	}
+	if entry.gate.finishDrained(view) != nil {
+		t.Fatal("revoked viewer did not drain")
+	}
+	exec("UPDATE browseai.auth_sessions SET revoked_at=NULL WHERE id=$1", session)
+	if registry.stop(entry) != nil || registry.finishStopped(entry) != nil {
+		t.Fatal("view registry cleanup failed")
+	}
+	if viewSessions.logout(ctx, ownerToken) != nil || viewSessions.logout(ctx, otherToken) != nil {
+		t.Fatal("view session cleanup failed")
 	}
 
 	// Owner-only version publication is deliberately not a runtime endpoint.
