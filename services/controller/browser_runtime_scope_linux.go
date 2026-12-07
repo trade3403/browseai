@@ -26,6 +26,9 @@ type browserRuntimeScope struct {
 	monitor       func(context.Context) error
 	supervised    bool
 	stopConfirmed bool
+	launchTarget  browserViewTarget
+	registry      *browserRuntimeRegistry
+	entry         *browserRuntimeEntry
 }
 
 func browserScopeDirectory(fd int) bool {
@@ -127,6 +130,11 @@ func (s *browserRuntimeScope) stop(ctx context.Context) error {
 	// Seal admission even when this stop attempt fails or is cancelled.
 	s.started = true
 	s.monitor = nil
+	if s.entry != nil {
+		if s.registry.stop(s.entry) != nil {
+			return errBrowserNode
+		}
+	}
 	if s.stopConfirmed {
 		return nil
 	}

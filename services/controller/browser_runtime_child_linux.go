@@ -107,6 +107,7 @@ func (s *browserRuntimeScope) startPreparedChild(ctx context.Context, in browser
 	}
 	done := make(chan struct{})
 	s.done = done
+	s.launchTarget = browserViewTarget{Claim: in, Grant: grant}
 	// Bind the exact claim used for launch, never a later caller's claim.
 	s.monitor = func(monitorCtx context.Context) error {
 		return monitorBrowserRuntimeClaim(monitorCtx, in, token, grant, check, time.Second)

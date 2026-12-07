@@ -75,3 +75,47 @@ func (s *browserRuntimeScope) startManagedDesktopPreview(ctx context.Context, in
 	}
 	return s.beginSupervision(ctx)
 }
+
+// registerLiveRuntime binds the gate to the exact successful launch, not to a
+// caller-selected target. Scope teardown and registration share the same lock.
+// The supervisor still owns process cleanup; a failed stop retains the entry.
+func (s *browserRuntimeScope) registerLiveRuntime(registry *browserRuntimeRegistry, sessions sessionStore, authorize browserViewAuthorizer) (*browserRuntimeEntry, error) {
+	if s == nil || registry == nil {
+		return nil, errBrowserNode
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.supervised || s.stopConfirmed || s.done == nil || s.dir == nil ||
+		s.runtime == nil || s.runtime.hold == nil || s.entry != nil ||
+		s.launchTarget.Grant != s.runtime.grant {
+		return nil, errBrowserNode
+	}
+	select {
+	case <-s.done:
+		return nil, errBrowserNode
+	default:
+	}
+	entry, err := registry.register(s.launchTarget, sessions, authorize)
+	if err != nil {
+		return nil, err
+	}
+	s.registry, s.entry = registry, entry
+	return entry, nil
+}
+
+// Release only after the owned cgroup stop and all viewer drains are confirmed.
+func (s *browserRuntimeScope) finishRegisteredRuntime() error {
+	if s == nil {
+		return errBrowserNode
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.stopConfirmed || s.entry == nil || s.registry == nil {
+		return errBrowserNode
+	}
+	if err := s.registry.finishStopped(s.entry); err != nil {
+		return err
+	}
+	s.registry, s.entry = nil, nil
+	return nil
+}
