@@ -3,16 +3,21 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
@@ -132,6 +137,66 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	if requestView(otherToken) != http.StatusForbidden {
 		t.Fatal("same-tenant nonowner reached websocket upgrade")
 	}
+	// Prove positive admission through an actual TLS WebSocket using the
+	// database-backed login session, with a synthetic private RFB peer.
+	var liveHandler http.Handler
+	returned := make(chan struct{}, 1)
+	peerDone := make(chan error, 1)
+	viewServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		liveHandler.ServeHTTP(w, r)
+		returned <- struct{}{}
+	}))
+	viewOrigin := "https://" + viewServer.Listener.Addr().String()
+	liveHandler, err = newRegisteredBrowserViewHandler(ctx, viewOrigin, &registry, entry, func(_ context.Context, got browserViewTarget) (net.Conn, error) {
+		if got != viewTarget {
+			return nil, errBrowserNode
+		}
+		back, peer := net.Pipe()
+		_ = peer.SetDeadline(time.Now().Add(8 * time.Second))
+		go func() {
+			defer peer.Close()
+			if browserRFBFixtureExchange(peer, []byte(browserRFBVersion), []byte(browserRFBVersion)) != nil ||
+				browserRFBFixtureExchange(peer, []byte{1, 1}, []byte{1}) != nil ||
+				browserRFBFixtureExchange(peer, []byte{0, 0, 0, 0}, []byte{1}) != nil ||
+				browserRFBWrite(peer, browserRFBFixtureInit()) != nil {
+				peerDone <- errBrowserNode
+				return
+			}
+			var extra [1]byte
+			n, err := peer.Read(extra[:])
+			if n != 0 || err != io.EOF {
+				peerDone <- errBrowserNode
+				return
+			}
+			peerDone <- nil
+		}()
+		return back, nil
+	})
+	if err != nil {
+		viewServer.Close()
+		t.Fatal(err)
+	}
+	viewServer.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	viewServer.StartTLS()
+	defer viewServer.Close()
+	headers := make(http.Header)
+	headers.Set("Origin", viewOrigin)
+	headers.Set("Cookie", sessionCookie+"="+ownerToken)
+	ws, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(viewServer.URL, "https")+browserViewWSPath, &websocket.DialOptions{
+		HTTPClient: viewServer.Client(), HTTPHeader: headers, Subprotocols: []string{"binary"},
+	})
+	if err != nil {
+		t.Fatal("database session websocket admission failed", err)
+	}
+	defer ws.CloseNow()
+	client := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	_ = client.SetDeadline(time.Now().Add(8 * time.Second))
+	if browserRFBFixtureExchange(client, nil, []byte(browserRFBVersion)) != nil ||
+		browserRFBFixtureExchange(client, []byte(browserRFBVersion), []byte{1, 1}) != nil ||
+		browserRFBFixtureExchange(client, []byte{1}, []byte{0, 0, 0, 0}) != nil ||
+		browserRFBFixtureExchange(client, []byte{1}, browserRFBFixtureInit()) != nil {
+		t.Fatal("database-backed RFB handshake failed")
+	}
 	view, err := entry.gate.open(ctx, ownerToken)
 	if err != nil {
 		t.Fatal("database-backed viewer denied", err)
@@ -140,6 +205,24 @@ func TestBrowserProfileDatabaseTLSHold(t *testing.T) {
 	if requestView(ownerToken) != http.StatusForbidden || entry.gate.validate(ctx, view, false) == nil {
 		t.Fatal("revoked launch session retained view authorization")
 	}
+	var extra [1]byte
+	if n, err := client.Read(extra[:]); n != 0 || err == nil {
+		t.Fatal("revoked launch session retained live websocket")
+	}
+	select {
+	case err := <-peerDone:
+		if err != nil {
+			t.Fatal("private peer did not drain", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("private peer drain timed out")
+	}
+	select {
+	case <-returned:
+	case <-ctx.Done():
+		t.Fatal("websocket handler drain timed out")
+	}
+	t.Log("BROWSER_DATABASE_OWNER_TLS_REVOCATION_PASS")
 	if entry.gate.finishDrained(view) != nil {
 		t.Fatal("revoked viewer did not drain")
 	}
