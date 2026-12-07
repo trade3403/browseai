@@ -9,10 +9,12 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint src --max-warnings 0",
     "test:ci": "node --experimental-strip-types --test tests/state.test.ts",
+    "pree2e": "npm run build",
     "e2e": "playwright test",
     "visual": "playwright test --project=visual"
   },
   "dependencies": {
+    "@novnc/novnc": "1.7.0",
     "vue": "3.5.13",
     "lucide-vue-next": "0.468.0"
   },

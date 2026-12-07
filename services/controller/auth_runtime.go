@@ -57,6 +57,10 @@ AND NOT has_function_privilege(current_user,'browseai.set_account_enabled(text,b
 AND has_function_privilege(current_user,'browseai.revoke_session(bytea)','EXECUTE')
 AND NOT has_table_privilege(current_user,'browseai.users','SELECT')
 AND NOT has_table_privilege(current_user,'browseai.projects','SELECT')
+AND has_function_privilege(current_user,'browseai.authorize_browser_owner(uuid,uuid,uuid,uuid,bigint,uuid,bigint)','EXECUTE')
+AND NOT has_table_privilege(current_user,'browseai.browser_reservations','SELECT')
+AND NOT has_table_privilege(current_user,'browseai.browser_profiles','SELECT')
+AND NOT has_table_privilege(current_user,'browseai.browser_profile_claims','SELECT')
 FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`).Scan(&ok)
 	if err != nil || !ok {
 		return errors.New("authentication database role or schema invalid")
