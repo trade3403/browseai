@@ -36,8 +36,9 @@ to_regprocedure('browseai.reacquire_scheduler_repair_slot(uuid,uuid,bigint,bigin
 to_regprocedure('browseai.reacquire_scheduler_next_slot(uuid,uuid,bigint,bigint,uuid)'),
 to_regprocedure('browseai.read_scheduler_snapshot()'),
 to_regprocedure('browseai.inspect_scheduler_reservation(uuid,uuid,uuid,bigint,bigint,text)'),
-to_regprocedure('browseai.renew_scheduler_lease(uuid,uuid,bigint,bigint,timestamptz)'))
-AND has_function_privilege(current_user,p.oid,'EXECUTE'))=8
+to_regprocedure('browseai.renew_scheduler_lease(uuid,uuid,bigint,bigint,timestamptz)'),
+to_regprocedure('browseai.read_scheduler_cycle_renewals()'))
+AND has_function_privilege(current_user,p.oid,'EXECUTE'))=9
 AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
 WHERE n.nspname='browseai' AND p.oid NOT IN (
 to_regprocedure('browseai.reserve_scheduler_slot(uuid,uuid,bigint,bigint,text)'),
@@ -47,7 +48,8 @@ to_regprocedure('browseai.reacquire_scheduler_repair_slot(uuid,uuid,bigint,bigin
 to_regprocedure('browseai.reacquire_scheduler_next_slot(uuid,uuid,bigint,bigint,uuid)'),
 to_regprocedure('browseai.read_scheduler_snapshot()'),
 to_regprocedure('browseai.inspect_scheduler_reservation(uuid,uuid,uuid,bigint,bigint,text)'),
-to_regprocedure('browseai.renew_scheduler_lease(uuid,uuid,bigint,bigint,timestamptz)'))
+to_regprocedure('browseai.renew_scheduler_lease(uuid,uuid,bigint,bigint,timestamptz)'),
+to_regprocedure('browseai.read_scheduler_cycle_renewals()'))
 AND has_function_privilege(current_user,p.oid,'EXECUTE'))
 AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname='browseai' AND c.relkind IN ('r','p','v','m','f')

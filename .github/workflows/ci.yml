@@ -160,12 +160,13 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0054_scheduler_terminal.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0055_scheduler_cycle.up.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/database/scheduler_gate.sql
           python3 tests/database/scheduler_race.py
           # Gate-on races use an isolated disposable clone; do not alter the migration fixture.
           psql -X -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE browseai_scheduler_gate_test TEMPLATE browseai_test'
           PGDATABASE=browseai_scheduler_gate_test python3 tests/database/scheduler_gate_race.py
-          psql -X -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE browseai_scheduler_gate_test'
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0055_scheduler_cycle.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0054_scheduler_terminal.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.down.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.down.sql
@@ -284,12 +285,15 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0052_scheduler_plan_gate.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0053_scheduler_renewal.up.sql
           psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0054_scheduler_terminal.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f services/controller/migrations/0055_scheduler_cycle.up.sql
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_admin LOGIN PASSWORD 'ci-admin-only'"
           export BROWSEAI_TEST_ADMIN_DSN="postgres://browseai_admin:ci-admin-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_auth LOGIN PASSWORD 'ci-auth-only'"
           export BROWSEAI_TEST_OWNER_DSN="postgres://postgres:ci-only-password@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_scheduler LOGIN PASSWORD 'ci-scheduler-only'"
           export BROWSEAI_TEST_SCHEDULER_DSN="postgres://browseai_scheduler:ci-scheduler-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
+          export BROWSEAI_TEST_CYCLE_OWNER_DSN="postgres://postgres:ci-only-password@127.0.0.1:$PGPORT/browseai_scheduler_gate_test?sslmode=disable"
+          export BROWSEAI_TEST_CYCLE_SCHEDULER_DSN="postgres://browseai_scheduler:ci-scheduler-only@127.0.0.1:$PGPORT/browseai_scheduler_gate_test?sslmode=disable"
           export BROWSEAI_TEST_AUTH_DSN="postgres://browseai_auth:ci-auth-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE browseai_app LOGIN PASSWORD 'ci-app-only'"
           export BROWSEAI_TEST_APP_DSN="postgres://browseai_app:ci-app-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
@@ -337,6 +341,7 @@ jobs:
           export BROWSEAI_TEST_BROWSER_NODE_DSN="postgres://browseai_browser_node:ci-browser-node-only@127.0.0.1:$PGPORT/browseai_test?sslmode=disable"
           cd services/controller
           go test -mod=readonly -race -covermode=atomic -coverprofile=coverage.out -count=1 -v ./...
+          psql -X -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE browseai_scheduler_gate_test'
           # Measure the same mandatory privileged tests already run by backend.
           # Keep DB tests unprivileged; execute only the two synthetic fixtures as root.
           coverage_dir="$(mktemp -d)"

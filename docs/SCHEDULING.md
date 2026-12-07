@@ -60,3 +60,7 @@ Push [47664674905](https://github.com/trade3403/browseai/actions/runs/4766467490
 ## 第2阶段第十一批：开启门禁的真实并发生命周期验收
 0054 证据 SHA `9d73511d77478be12935ee4fd2150363c585fee9`，[Push 47688460362](https://github.com/trade3403/browseai/actions/runs/47688460362)、[PR 47688465014](https://github.com/trade3403/browseai/actions/runs/47688465014) 均 10/10，实际 SCHEDULER_TERMINAL_RECONCILIATION_PASS，覆盖率 77.5%。
 新增独立 CI 测试库克隆，开启门禁后验证 WAIT_CI 释放槽但保留分支、八连接对同一到期时间 CAS 续租唯一成功、禁用绑定/旧 revision 拒绝、无槽终态仍阻断旧释放入口、四连接终态对账唯一成功、原 fence 不影响后继 fence。合成状态/审计/离线核对摘要只测试数据库事务，非真实外部执行清理。未改变生产默认门禁；待 CI 验证。下一增量为可信续租输入和有限调度运行循环，不接入自动发送。
+
+## 第2阶段第十二批：有界原子调度循环
+证据 SHA `d1c3e20abf133b28ca6edb0c630abc7701a1db92`，[Push 47690367045](https://github.com/trade3403/browseai/actions/runs/47690367045)、[PR 47690373600](https://github.com/trade3403/browseai/actions/runs/47690373600) 各 10/10，两个真实并发验收标记均出现，覆盖率 77.5%。
+0055 仅门禁开启及独立 scheduler 角色下，事务持有容量串行锁，读取至多32条待续租的已释放 CI 等待记录（超限拒绝整个周期），同一五秒事务读完整快照、重新核对并续租、按规划预留至多3槽，任何异常回滚或报告未知提交；不自动释放 WAIT_CI 槽、不为活动浏览器盲目续租、不自动重试。内部循环取消或首错退出，间隔1–10秒。复用隔离 CI 克隆验证真实 Go 周期、容量、重复周期、门禁关闭拒绝，原有验收不减。当前仅内部循环，尚无生产启动/运行凭证接线；等待下一阶段指令和人工授权接口。待本轮 CI。
