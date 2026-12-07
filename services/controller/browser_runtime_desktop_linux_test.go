@@ -179,6 +179,39 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	desktopDisplay := waitBrowserFixtureDesktop(t, ctx, scope, credential, root, leaf, &diagnostics)
+	var registry browserRuntimeRegistry
+	sessions := &browserViewFixtureSessions{users: make(map[sessionDigest]principal)}
+	register := func(scope *browserRuntimeScope, in browserProfileRequest, grant browserProfileGrant, token string, check browserProfileChecker) (*browserRuntimeEntry, *browserViewConnection) {
+		t.Helper()
+		target := browserViewTarget{Claim: in, Grant: grant}
+		entry, err := scope.registerLiveRuntime(&registry, sessions, func(ctx context.Context, _ principal, got browserViewTarget, control bool) error {
+			if got != target || control {
+				return errBrowserNode
+			}
+			current, err := check(ctx, in, token)
+			if err != nil || current != grant {
+				return errBrowserNode
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal("live scope registration failed", err)
+		}
+		userToken, err := (sessionService{store: sessions}).issueVerified(ctx, principal{tenantID: grant.Tenant, userID: grant.Profile, role: roleUser})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate, err := registry.lookup(target)
+		if err != nil || gate != entry.gate {
+			t.Fatal("registered gate unavailable")
+		}
+		view, err := gate.open(ctx, userToken)
+		if err != nil {
+			t.Fatal("registered viewer denied", err)
+		}
+		return entry, view
+	}
+	entry, view := register(scope, in, grant, token, check)
 	// Launch a second real Chromium/Xvfb instance under a different
 	// tenant, UID, profile, Xauthority and cgroup while the first is live.
 	otherTenant := filepath.Join(runtimeRoot, otherGrant.Tenant)
@@ -241,6 +274,7 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherDisplay := waitBrowserFixtureDesktop(t, ctx, otherScope, otherCredential, root, otherLeaf, &otherDiagnostics)
+	otherEntry, otherView := register(otherScope, otherIn, otherGrant, otherToken, otherCheck)
 	if desktopDisplay == otherDisplay || scope.name == otherScope.name {
 		t.Fatal("desktop instances share display or cgroup")
 	}
@@ -264,6 +298,24 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("desktop supervisor did not finish after revocation")
 	}
+	select {
+	case <-view.closed:
+	default:
+		t.Fatal("runtime revocation did not close registered viewer")
+	}
+	if _, err := registry.lookup(entry.target); err == nil {
+		t.Fatal("revoked runtime still discoverable")
+	}
+	if scope.finishRegisteredRuntime() == nil {
+		t.Fatal("runtime registry released before viewer drain")
+	}
+	if entry.gate.finishDrained(view) != nil || scope.finishRegisteredRuntime() != nil {
+		t.Fatal("confirmed runtime retirement failed")
+	}
+	if gate, err := registry.lookup(otherEntry.target); err != nil || gate.validate(ctx, otherView, false) != nil {
+		t.Fatal("first runtime retirement revoked second tenant")
+	}
+	t.Log("BROWSER_REAL_RUNTIME_REGISTRY_FENCING_PASS")
 	t.Log("BROWSER_REAL_DESKTOP_REVOCATION_PASS")
 	if err := scope.stop(ctx); err != nil {
 		t.Fatal("confirmed stop is not idempotent", err)
@@ -300,6 +352,15 @@ func TestBrowserRuntimeRealDesktop(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("second desktop supervisor did not finish")
 	}
+	select {
+	case <-otherView.closed:
+	default:
+		t.Fatal("second runtime viewer not revoked")
+	}
+	if otherEntry.gate.finishDrained(otherView) != nil || otherScope.finishRegisteredRuntime() != nil {
+		t.Fatal("second runtime retirement failed")
+	}
+	t.Log("BROWSER_REAL_RUNTIME_REGISTRY_DRAIN_PASS")
 	if _, err := os.Stat(filepath.Join(root, otherScope.name)); !os.IsNotExist(err) {
 		t.Fatal("second desktop scope survived teardown", err)
 	}
