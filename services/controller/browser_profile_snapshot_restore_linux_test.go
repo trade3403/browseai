@@ -48,8 +48,29 @@ func TestBrowserSnapshotRestoreFiles(t *testing.T) {
 	if restoreBrowserSnapshot(ctx, runtime, identities, []byte("invalid")) == nil {
 		t.Fatal("invalid snapshot accepted")
 	}
-	if err := restoreBrowserSnapshot(ctx, runtime, identities, b.Bytes()); err != nil {
-		t.Fatal("restore failed", err)
+	recordRoot := t.TempDir()
+	if err := os.Chmod(recordRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, 32)
+	head, err := stageBrowserProfileVersion(recordRoot, key, target.Grant, 0, b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := head
+	stale.Generation++
+	if restoreVerifiedBrowserHead(ctx, runtime, identities, recordRoot, key, head, func(context.Context) (browserProfileRecordRef, error) {
+		return stale, nil
+	}) == nil {
+		t.Fatal("stale head admitted")
+	}
+	if _, err := os.Stat(filepath.Join(root, "chrome-profile")); !os.IsNotExist(err) {
+		t.Fatal("stale authority mutated destination")
+	}
+	if err := restoreVerifiedBrowserHead(ctx, runtime, identities, recordRoot, key, head, func(context.Context) (browserProfileRecordRef, error) {
+		return head, nil
+	}); err != nil {
+		t.Fatal("verified restore failed", err)
 	}
 	file := filepath.Join(root, "chrome-profile", "Default", "Preferences")
 	got, err := os.ReadFile(file)
